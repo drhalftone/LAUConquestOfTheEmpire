@@ -1,4 +1,5 @@
 #include "building.h"
+#include "voxelicons.h"
 #include <QtMath>
 #include <QPixmap>
 
@@ -46,7 +47,7 @@ void City::paint(QPainter &painter, int x, int y, int width, int height) const
     QString iconPath = m_isFortified ? ":/images/walledCityIcon.png" : ":/images/newCityIcon.png";
 
     // Load and draw the icon
-    QPixmap icon(iconPath);
+    QPixmap icon = VoxelIcons::pixmap(iconPath, m_owner);
     if (!icon.isNull()) {
         QPixmap scaledIcon = icon.scaled(iconSize, iconSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         painter.drawPixmap(iconX, iconY, scaledIcon);

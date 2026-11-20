@@ -13,12 +13,14 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QMap>
+#include <QHash>
 #include <QMenuBar>
 #include <QSoundEffect>
 
 #include "common.h"
 #include "mapgraph.h"
 #include "reachabilitycalculator.h"
+#include "voxelpiecerenderer.h"
 
 // Forward declarations
 class Player;
@@ -157,6 +159,14 @@ private:
     void createOwnershipTexture();
     void createIconResources();
     void renderCityIcons();
+    void renderVoxelPieces();
+    bool useVoxelPieces() const;
+
+    // Unit layout: spreads count pieces evenly across a territory, off its borders and
+    // clear of its city (cityRadius 0 = no city). Returns exactly count positions.
+    QList<QPointF> spreadPositions(const Territory &territory, int count, const QPointF &cityPos,
+                                   float cityRadius, float pieceSize);
+    void buildSpreadCandidates();
     void renderRoads();
     void updateMvpMatrix();
     void updateHoveredTerritory(const QPointF &widgetPos);
@@ -239,6 +249,22 @@ private:
     QOpenGLBuffer m_iconVbo;
     QOpenGLVertexArrayObject m_iconVao;
     float m_iconSize = 60.0f;  // Icon size in map pixels
+
+    // 3D voxel pieces (drawn instead of the flat icons when enabled).
+    // renderCityIcons() lays the pieces out into m_voxelQueue while drawing the map
+    // into the FBO; renderVoxelPieces() draws the queue at screen resolution.
+    VoxelPieceRenderer m_voxelRenderer;
+    QVector<VoxelPieceRenderer::Instance> m_voxelQueue;
+    bool m_voxelPiecesEnabled = true;
+
+    // Sample points inside each territory (8 px grid), with their distance to the
+    // territory's border, built once from m_indexImage. Keyed by territory ID.
+    struct SpreadCandidate {
+        QPointF pos;
+        float edgeDistance;
+    };
+    QHash<int, QVector<SpreadCandidate>> m_spreadCandidates;
+    QHash<QString, QList<QPointF>> m_spreadCache;  // "id|count|city|size" -> positions
 
     // Territory detection (CPU side for mouse lookup)
     QImage m_indexImage;

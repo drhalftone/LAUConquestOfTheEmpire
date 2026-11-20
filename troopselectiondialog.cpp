@@ -1,4 +1,5 @@
 #include "troopselectiondialog.h"
+#include "voxelicons.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -97,7 +98,7 @@ TroopSelectionDialog::TroopSelectionDialog(const QString &leaderName,
 
         // Add icon - load fresh pixmap for each row
         QLabel *iconLabel = new QLabel();
-        QPixmap iconPixmap(iconPath);
+        QPixmap iconPixmap = VoxelIcons::pixmap(iconPath);
         if (!iconPixmap.isNull()) {
             iconLabel->setPixmap(iconPixmap.scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         }

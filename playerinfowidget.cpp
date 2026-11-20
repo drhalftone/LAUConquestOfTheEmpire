@@ -1,4 +1,5 @@
 #include "playerinfowidget.h"
+#include "voxelicons.h"
 // mapwidget.h is included conditionally in playerinfowidget.h
 #include "purchasedialog.h"
 #include "troopselectiondialog.h"
@@ -718,7 +719,7 @@ void PlayerInfoWidget::showCaesarContextMenu(CaesarPiece *piece, const QPoint &p
 
     // Create Caesar menu item with submenu for movement
     QString caesarLabel = QString("Caesar (Player %1) at %2").arg(piece->getPlayer()).arg(piece->getTerritoryName());
-    QMenu *caesarSubmenu = menu.addMenu(QIcon(":/images/ceasarIcon.png"), caesarLabel);
+    QMenu *caesarSubmenu = menu.addMenu(VoxelIcons::icon(":/images/ceasarIcon.png"), caesarLabel);
 
     // Get all valid moves using the shared method
     QList<MoveOption> moves = getMovesForLeader(piece);
@@ -745,7 +746,7 @@ void PlayerInfoWidget::showCaesarContextMenu(CaesarPiece *piece, const QPoint &p
         if (option.hasCombat) {
             moveIcon = QIcon(":/images/combatIcon.png");
         } else if (option.hasCity) {
-            moveIcon = QIcon(":/images/newCityIcon.png");
+            moveIcon = VoxelIcons::icon(":/images/newCityIcon.png");
         } else if (option.owner != '\0' && !option.isSea) {
             QString flagPath;
             switch (option.owner.toLatin1()) {
@@ -830,7 +831,7 @@ void PlayerInfoWidget::showGeneralContextMenu(GeneralPiece *piece, const QPoint 
 
     // Create General menu item with submenu for movement
     QString generalLabel = QString("General %1 (Player %2) at %3").arg(piece->getNumber()).arg(piece->getPlayer()).arg(piece->getTerritoryName());
-    QMenu *generalSubmenu = menu.addMenu(QIcon(":/images/generalIcon.png"), generalLabel);
+    QMenu *generalSubmenu = menu.addMenu(VoxelIcons::icon(":/images/generalIcon.png"), generalLabel);
 
     // Get all valid moves using the shared method
     QList<MoveOption> moves = getMovesForLeader(piece);
@@ -857,7 +858,7 @@ void PlayerInfoWidget::showGeneralContextMenu(GeneralPiece *piece, const QPoint 
         if (option.hasCombat) {
             moveIcon = QIcon(":/images/combatIcon.png");
         } else if (option.hasCity) {
-            moveIcon = QIcon(":/images/newCityIcon.png");
+            moveIcon = VoxelIcons::icon(":/images/newCityIcon.png");
         } else if (option.owner != '\0' && !option.isSea) {
             QString flagPath;
             switch (option.owner.toLatin1()) {
@@ -948,7 +949,7 @@ void PlayerInfoWidget::showTerritoryContextMenu(Player *player, const QString &t
 
     // Add checkable action for marking city for destruction
     QString cityType = city->isFortified() ? "Walled City" : "City";
-    QIcon fireCityIcon(":/images/fireCityIcon.png");
+    QIcon fireCityIcon = VoxelIcons::icon(":/images/fireCityIcon.png");
     QAction *markAction = menu.addAction(fireCityIcon, QString("Mark %1 for Destruction").arg(cityType));
     markAction->setCheckable(true);
     markAction->setChecked(city->isMarkedForDestruction());
@@ -1075,14 +1076,14 @@ void PlayerInfoWidget::handleTerritoryRightClick(const QString &territoryName, c
         QString movesStr = (moves == static_cast<int>(moves)) ? QString::number(static_cast<int>(moves)) : QString::number(moves, 'f', 1);
         if (leader->getType() == GamePiece::Type::Caesar) {
             leaderName = QString("Caesar %1 (%2 moves)").arg(leader->getPlayer()).arg(movesStr);
-            leaderIcon = QIcon(":/images/ceasarIcon.png");
+            leaderIcon = VoxelIcons::icon(":/images/ceasarIcon.png");
         } else if (leader->getType() == GamePiece::Type::General) {
             GeneralPiece *general = static_cast<GeneralPiece*>(leader);
             leaderName = QString("General %1 #%2 (%3 moves)").arg(leader->getPlayer()).arg(general->getNumber()).arg(movesStr);
-            leaderIcon = QIcon(":/images/generalIcon.png");
+            leaderIcon = VoxelIcons::icon(":/images/generalIcon.png");
         } else if (leader->getType() == GamePiece::Type::Galley) {
             leaderName = QString("Galley %1 (%2 moves)").arg(leader->getPlayer()).arg(movesStr);
-            leaderIcon = QIcon(":/images/galleyIcon.png");
+            leaderIcon = VoxelIcons::icon(":/images/galleyIcon.png");
         }
 
         // Create submenu for this leader's movement options
@@ -1123,7 +1124,7 @@ void PlayerInfoWidget::handleTerritoryRightClick(const QString &territoryName, c
                     .arg(galley->getSerialNumber())
                     .arg(seaZone)
                     .arg(galley->getMovesRemaining());
-                QIcon galleyIcon(":/images/galleyIcon.png");
+                QIcon galleyIcon = VoxelIcons::icon(":/images/galleyIcon.png");
                 QAction *boardAction = leaderSubmenu->addAction(galleyIcon, galleyText);
 
                 connect(boardAction, &QAction::triggered, [this, leader, galley, seaZone]() {
@@ -1253,11 +1254,11 @@ void PlayerInfoWidget::handleTerritoryRightClick(const QString &territoryName, c
 
             // Set icon based on what we found (galley > combat > city > flag > nothing)
             if (hasGalleyToBoard) {
-                moveIcon = QIcon(":/images/galleyIcon.png");
+                moveIcon = VoxelIcons::icon(":/images/galleyIcon.png");
             } else if (hasCombat) {
                 moveIcon = QIcon(":/images/combatIcon.png");
             } else if (hasCity) {
-                moveIcon = QIcon(":/images/newCityIcon.png");
+                moveIcon = VoxelIcons::icon(":/images/newCityIcon.png");
             } else if (owner != '\0') {
                 // Territory is owned - show flag based on player color
                 QString flagPath;
@@ -1308,7 +1309,7 @@ void PlayerInfoWidget::handleTerritoryRightClick(const QString &territoryName, c
                     QString galleyText = QString("Board Galley %1 (%2 moves)")
                         .arg(galley->getSerialNumber())
                         .arg(galley->getMovesRemaining());
-                    QAction *galleyAction = galleySubmenu->addAction(QIcon(":/images/galleyIcon.png"), galleyText);
+                    QAction *galleyAction = galleySubmenu->addAction(VoxelIcons::icon(":/images/galleyIcon.png"), galleyText);
                     actionToTerritory[galleyAction] = destinationName;  // Track for hover highlighting
                     connect(galleyAction, &QAction::triggered, [this, leader, destinationName, player, galley]() {
                         boardGalleySpecific(leader, destinationName, player, galley);
@@ -1349,7 +1350,7 @@ void PlayerInfoWidget::handleTerritoryRightClick(const QString &territoryName, c
     City *city = player->getCityAtTerritory(territoryName);
     if (city) {
         QString cityType = city->isFortified() ? "Walled City" : "City";
-        QIcon fireCityIcon(":/images/fireCityIcon.png");
+        QIcon fireCityIcon = VoxelIcons::icon(":/images/fireCityIcon.png");
         QAction *markAction = menu.addAction(fireCityIcon, QString("Mark %1 for Destruction").arg(cityType));
         markAction->setCheckable(true);
         markAction->setChecked(city->isMarkedForDestruction());
@@ -1526,7 +1527,7 @@ void OLD_UNUSED_GRID_CODE() {
             if (roadHasCombat) {
                 roadIcon = QIcon(":/images/combatIcon.png");
             } else if (roadHasCity) {
-                roadIcon = QIcon(":/images/newCityIcon.png");
+                roadIcon = VoxelIcons::icon(":/images/newCityIcon.png");
             } else if (roadOwner != '\0') {
                 QString flagPath;
                 switch (roadOwner.toLatin1()) {
@@ -1594,7 +1595,7 @@ void OLD_UNUSED_GRID_CODE() {
     if (downHasCombat) {
         downIcon = QIcon(":/images/combatIcon.png");
     } else if (downHasCity) {
-        downIcon = QIcon(":/images/newCityIcon.png");
+        downIcon = VoxelIcons::icon(":/images/newCityIcon.png");
     } else if (downOwner != '\0') {
         QString flagPath;
         switch (downOwner.toLatin1()) {
@@ -1694,7 +1695,7 @@ void OLD_UNUSED_GRID_CODE() {
     if (leftHasCombat) {
         leftIcon = QIcon(":/images/combatIcon.png");
     } else if (leftHasCity) {
-        leftIcon = QIcon(":/images/newCityIcon.png");
+        leftIcon = VoxelIcons::icon(":/images/newCityIcon.png");
     } else if (leftOwner != '\0') {
         QString flagPath;
         switch (leftOwner.toLatin1()) {
@@ -1794,7 +1795,7 @@ void OLD_UNUSED_GRID_CODE() {
     if (rightHasCombat) {
         rightIcon = QIcon(":/images/combatIcon.png");
     } else if (rightHasCity) {
-        rightIcon = QIcon(":/images/newCityIcon.png");
+        rightIcon = VoxelIcons::icon(":/images/newCityIcon.png");
     } else if (rightOwner != '\0') {
         QString flagPath;
         switch (rightOwner.toLatin1()) {

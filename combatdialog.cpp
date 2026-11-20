@@ -1,4 +1,5 @@
 #include "combatdialog.h"
+#include "voxelicons.h"
 #include "aiplayer.h"
 #include "gamelog.h"
 #include <QDebug>
@@ -618,7 +619,7 @@ QGroupBox* CombatDialog::createLegionGroupBox(GamePiece *leader, const QList<int
                 }
 
                 QPushButton *troopButton = new QPushButton(QString("%1\nID: %2").arg(troopType).arg(piece->getSerialNumber()));
-                troopButton->setIcon(QIcon(iconPath));
+                troopButton->setIcon(VoxelIcons::icon(iconPath));
                 troopButton->setIconSize(QSize(24, 24));
                 troopButton->setMinimumHeight(40);
                 troopButton->setMaximumWidth(140);  // Fixed width for buttons
@@ -678,7 +679,7 @@ QGroupBox* CombatDialog::createUnledTroopsGroupBox(const QList<GamePiece*> &troo
         }
 
         QPushButton *troopButton = new QPushButton(QString("%1\nID: %2").arg(troopType).arg(piece->getSerialNumber()));
-        troopButton->setIcon(QIcon(iconPath));
+        troopButton->setIcon(VoxelIcons::icon(iconPath));
         troopButton->setIconSize(QSize(24, 24));
         troopButton->setMinimumHeight(40);
         troopButton->setMaximumWidth(140);  // Fixed width for buttons
@@ -712,7 +713,7 @@ QWidget* CombatDialog::createGalleyWidget(GalleyPiece *galley, bool isAttacker)
 
     // Create galley button at top
     QPushButton *galleyButton = new QPushButton(QString("Galley\nID: %1").arg(galley->getSerialNumber()));
-    galleyButton->setIcon(QIcon(":/images/galleyIcon.png"));
+    galleyButton->setIcon(VoxelIcons::icon(":/images/galleyIcon.png"));
     galleyButton->setIconSize(QSize(32, 32));
     galleyButton->setMinimumHeight(50);
     galleyButton->setStyleSheet("background-color: #4682B4; color: white; font-weight: bold;");  // Steel blue

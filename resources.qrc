@@ -7,6 +7,10 @@
         <file>shaders/screen.frag</file>
         <file>shaders/icon.vert</file>
         <file>shaders/icon.frag</file>
+        <file>shaders/voxel.vert</file>
+        <file>shaders/voxel.frag</file>
+        <file>shaders/voxelshadow.vert</file>
+        <file>shaders/voxelshadow.frag</file>
     </qresource>
     <qresource>
         <file>images/coeIcon.png</file>

@@ -1,4 +1,5 @@
 #include "gamepiece.h"
+#include "voxelicons.h"
 #include <QtMath>
 #include <QPixmap>
 
@@ -28,7 +29,7 @@ static void drawPieceWithIcon(QPainter &painter, int centerX, int centerY, int r
     painter.drawEllipse(QPoint(centerX, centerY), radius, radius);
 
     // Load and draw the icon inside the circle
-    QPixmap icon(iconPath);
+    QPixmap icon = VoxelIcons::pixmap(iconPath, player);
     if (!icon.isNull()) {
         // Scale icon to fit inside the circle (about 70% of diameter)
         int iconSize = static_cast<int>(radius * 1.4);

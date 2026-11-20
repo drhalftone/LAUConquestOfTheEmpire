@@ -1,4 +1,5 @@
 #include "gamemapwidget.h"
+#include "voxelicons.h"
 #include "player.h"
 #include "building.h"
 #include "gamepiece.h"
@@ -15,6 +16,7 @@
 #include <QtMath>
 #include <QVector2D>
 #include <QVector4D>
+#include <QLineF>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileDialog>
@@ -27,6 +29,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <random>
+#include <limits>
 
 // Helper function to load shader source from resource file
 static QString loadShaderSource(const QString &resourcePath)
@@ -37,155 +40,6 @@ static QString loadShaderSource(const QString &resourcePath)
         return QString();
     }
     return QString::fromUtf8(file.readAll());
-}
-
-// Poisson disc sampling to distribute points within a territory
-// Uses index image to verify points are inside the territory
-// seed parameter ensures deterministic results for the same territory
-static QList<QPointF> poissonDiscSample(const QPointF &center, int numPoints, float minDistance,
-                                         uint seed, const QImage &indexImage, int territoryId,
-                                         const QPointF &cityPos = QPointF(), float cityExclusionRadius = 0.0f)
-{
-    QList<QPointF> points;
-    if (numPoints <= 0) return points;
-
-    // Check if index image is valid
-    bool hasValidImage = !indexImage.isNull() && indexImage.width() > 0 && indexImage.height() > 0;
-
-    // Check if we need to exclude city area
-    bool hasCity = !cityPos.isNull() && cityExclusionRadius > 0.0f;
-
-    // Helper lambda to check if a point is inside the territory
-    auto isInsideTerritory = [&](const QPointF &pt) -> bool {
-        if (!hasValidImage) return true;  // If no image, accept all points
-        int x = qBound(0, static_cast<int>(pt.x()), indexImage.width() - 1);
-        int y = qBound(0, static_cast<int>(pt.y()), indexImage.height() - 1);
-        return indexImage.pixelColor(x, y).red() == territoryId;
-    };
-
-    // Helper lambda to check if a point is too close to the city
-    auto isTooCloseToCity = [&](const QPointF &pt) -> bool {
-        if (!hasCity) return false;
-        float dist = qSqrt(qPow(pt.x() - cityPos.x(), 2) + qPow(pt.y() - cityPos.y(), 2));
-        return dist < cityExclusionRadius;
-    };
-
-    // First point at center (unless there's a city there)
-    if (numPoints == 1) {
-        if (!isTooCloseToCity(center)) {
-            points.append(center);
-        } else {
-            // Place next to city instead
-            points.append(QPointF(center.x() + cityExclusionRadius * 1.2f, center.y()));
-        }
-        return points;
-    }
-
-    // Use deterministic seed based on territory
-    std::mt19937 gen(seed);
-
-    // For small numbers of points, try circular arrangement first, validate against territory
-    if (numPoints <= 8) {
-        float angleStep = 2.0f * M_PI / numPoints;
-        // If there's a city, place units outside the exclusion zone, otherwise use tight circle
-        float radius = hasCity ? (cityExclusionRadius * 1.3f) : (minDistance * 0.6f);
-
-        for (int i = 0; i < numPoints; ++i) {
-            float angle = i * angleStep - M_PI / 2;
-            QPointF candidate(center.x() + radius * qCos(angle),
-                              center.y() + radius * qSin(angle));
-
-            // If outside territory or too close to city, try to find a valid point nearby
-            if (!isInsideTerritory(candidate) || isTooCloseToCity(candidate)) {
-                bool found = false;
-                std::uniform_real_distribution<float> offsetDist(-minDistance, minDistance);
-                for (int attempt = 0; attempt < 20 && !found; ++attempt) {
-                    QPointF adjusted(center.x() + offsetDist(gen), center.y() + offsetDist(gen));
-                    if (isInsideTerritory(adjusted) && !isTooCloseToCity(adjusted)) {
-                        // Check distance from existing points
-                        bool farEnough = true;
-                        for (const QPointF &existing : points) {
-                            float dist = qSqrt(qPow(adjusted.x() - existing.x(), 2) +
-                                               qPow(adjusted.y() - existing.y(), 2));
-                            if (dist < minDistance * 0.5f) {
-                                farEnough = false;
-                                break;
-                            }
-                        }
-                        if (farEnough) {
-                            candidate = adjusted;
-                            found = true;
-                        }
-                    }
-                }
-                if (!found) {
-                    // Fall back: if there's a city, offset from it, otherwise use center
-                    if (hasCity) {
-                        // Place at edge of city exclusion zone
-                        float angle = i * angleStep - M_PI / 2;
-                        candidate = QPointF(center.x() + cityExclusionRadius * 1.3f * qCos(angle),
-                                           center.y() + cityExclusionRadius * 1.3f * qSin(angle));
-                    } else {
-                        candidate = center;
-                    }
-                }
-            }
-            points.append(candidate);
-        }
-        return points;
-    }
-
-    // For larger numbers, use Poisson disc sampling with territory validation
-    QList<QPointF> activeList;
-    const int k = 50;  // Number of candidates to try before giving up
-
-    // Start with center point
-    points.append(center);
-    activeList.append(center);
-
-    std::uniform_real_distribution<float> angleDist(0, 2.0f * M_PI);
-    std::uniform_real_distribution<float> radiusDist(minDistance, minDistance * 2.0f);
-
-    while (!activeList.isEmpty() && points.size() < numPoints) {
-        std::uniform_int_distribution<int> indexDist(0, activeList.size() - 1);
-        int randomIndex = indexDist(gen);
-        QPointF point = activeList[randomIndex];
-
-        bool foundCandidate = false;
-        for (int i = 0; i < k; ++i) {
-            float angle = angleDist(gen);
-            float radius = radiusDist(gen);
-            QPointF candidate(point.x() + radius * qCos(angle),
-                              point.y() + radius * qSin(angle));
-
-            // Check if candidate is inside the territory and not too close to city
-            if (!isInsideTerritory(candidate) || isTooCloseToCity(candidate)) continue;
-
-            // Check if candidate is far enough from all existing points
-            bool valid = true;
-            for (const QPointF &existing : points) {
-                float dist = qSqrt(qPow(candidate.x() - existing.x(), 2) +
-                                   qPow(candidate.y() - existing.y(), 2));
-                if (dist < minDistance) {
-                    valid = false;
-                    break;
-                }
-            }
-
-            if (valid) {
-                points.append(candidate);
-                activeList.append(candidate);
-                foundCandidate = true;
-                break;
-            }
-        }
-
-        if (!foundCandidate) {
-            activeList.removeAt(randomIndex);
-        }
-    }
-
-    return points;
 }
 
 GameMapWidget::GameMapWidget(QWidget *parent)
@@ -220,6 +74,7 @@ GameMapWidget::~GameMapWidget()
 {
     makeCurrent();
 
+    m_voxelRenderer.cleanup();
     delete m_shaderProgram;
     delete m_screenShader;
     delete m_iconShader;
@@ -324,6 +179,17 @@ void GameMapWidget::createMenuBar()
 
     viewMenu->addSeparator();
 
+    // Toggle between the 3D voxel pieces and the flat icons
+    QAction *voxelPiecesAction = viewMenu->addAction("3D &Voxel Pieces");
+    voxelPiecesAction->setCheckable(true);
+    voxelPiecesAction->setChecked(m_voxelPiecesEnabled);
+    connect(voxelPiecesAction, &QAction::toggled, this, [this](bool checked) {
+        m_voxelPiecesEnabled = checked;
+        update();
+    });
+
+    viewMenu->addSeparator();
+
     // Heat map visualization submenu
     QMenu *heatMapMenu = viewMenu->addMenu("&Heat Map");
 
@@ -396,6 +262,7 @@ void GameMapWidget::initializeGL()
     loadTextures();
     createOwnershipTexture();
     createIconResources();
+    m_voxelRenderer.initialize();
     createFramebuffer();
     updateMvpMatrix();
 
@@ -1310,7 +1177,7 @@ void GameMapWidget::createIconResources()
     }
 
     // Load city icon texture
-    QImage cityImage(":/images/newCityIcon.png");
+    QImage cityImage = VoxelIcons::image(VoxelPieceKind::City, QChar(), 128);
     if (!cityImage.isNull()) {
         m_cityIconTexture = new QOpenGLTexture(cityImage.mirrored());
         m_cityIconTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1322,7 +1189,7 @@ void GameMapWidget::createIconResources()
     }
 
     // Load fortified city icon texture
-    QImage fortifiedImage(":/images/walledCityIcon.png");
+    QImage fortifiedImage = VoxelIcons::image(VoxelPieceKind::WalledCity, QChar(), 128);
     if (!fortifiedImage.isNull()) {
         m_fortifiedCityIconTexture = new QOpenGLTexture(fortifiedImage.mirrored());
         m_fortifiedCityIconTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1334,7 +1201,7 @@ void GameMapWidget::createIconResources()
     }
 
     // Load burning city icon texture (for cities marked for destruction)
-    QImage burningImage(":/images/fireCityIcon.png");
+    QImage burningImage = VoxelIcons::image(VoxelPieceKind::BurningCity, QChar(), 128);
     if (!burningImage.isNull()) {
         m_burningCityIconTexture = new QOpenGLTexture(burningImage.mirrored());
         m_burningCityIconTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1349,7 +1216,8 @@ void GameMapWidget::createIconResources()
     const char* galleyColorNames[NUM_PLAYER_COLORS] = {"red", "blue", "green", "yellow", "orange", "black"};
     for (int p = 0; p < NUM_PLAYER_COLORS; ++p) {
         QString path = QString(":/images/colored/galleyIcon_%1.png").arg(galleyColorNames[p]);
-        QImage galleyImage(path);
+        // Voxel sprite in this color slot's player color (slots: red A, blue C, green B, yellow D, orange F, black E)
+        QImage galleyImage = VoxelIcons::image(VoxelPieceKind::Galley, QLatin1Char("ACBDFE"[p]), 128);
         if (!galleyImage.isNull()) {
             m_galleyIconTextures[p] = new QOpenGLTexture(galleyImage.mirrored());
             m_galleyIconTextures[p]->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1370,7 +1238,11 @@ void GameMapWidget::createIconResources()
     for (int u = 0; u < NUM_UNIT_TYPES; ++u) {
         for (int p = 0; p < NUM_PLAYER_COLORS; ++p) {
             QString path = QString(":/images/colored/%1Icon_%2.png").arg(unitNames[u]).arg(colorNames[p]);
-            QImage image(path);
+            static const VoxelPieceKind unitKinds[NUM_UNIT_TYPES] = {
+                VoxelPieceKind::Caesar, VoxelPieceKind::Centurion, VoxelPieceKind::Legionary,
+                VoxelPieceKind::Eques, VoxelPieceKind::Onager,
+            };
+            QImage image = VoxelIcons::image(unitKinds[u], QLatin1Char("ACBDFE"[p]), 128);
             if (!image.isNull()) {
                 m_unitIconTextures[u][p] = new QOpenGLTexture(image.mirrored());
                 m_unitIconTextures[u][p]->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1484,8 +1356,195 @@ void GameMapWidget::renderRoads()
     m_lineShader->release();
 }
 
+void GameMapWidget::buildSpreadCandidates()
+{
+    m_spreadCandidates.clear();
+    if (m_indexImage.isNull()) {
+        return;
+    }
+
+    const int w = m_indexImage.width(), h = m_indexImage.height();
+    auto idAt = [&](int x, int y) -> int {
+        if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+        return m_indexImage.constScanLine(y)[x];  // Format_Grayscale8: one byte per pixel
+    };
+
+    // Eight directions to probe for the border.
+    const float dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                              {0.707f, 0.707f}, {-0.707f, 0.707f}, {0.707f, -0.707f}, {-0.707f, -0.707f}};
+    const int step = 8;
+    const int ringStep = 6, maxRing = 72;
+
+    for (int y = step / 2; y < h; y += step) {
+        for (int x = step / 2; x < w; x += step) {
+            const int id = idAt(x, y);
+            if (id == 0) continue;
+
+            // Distance to the border: the first ring on which some direction leaves the territory.
+            float edge = static_cast<float>(maxRing);
+            for (int r = ringStep; r <= maxRing; r += ringStep) {
+                bool outside = false;
+                for (const auto &d : dirs) {
+                    if (idAt(x + qRound(d[0] * r), y + qRound(d[1] * r)) != id) {
+                        outside = true;
+                        break;
+                    }
+                }
+                if (outside) {
+                    edge = static_cast<float>(r - ringStep / 2);
+                    break;
+                }
+            }
+            m_spreadCandidates[id].append(SpreadCandidate{QPointF(x, y), edge});
+        }
+    }
+    m_spreadCache.clear();
+}
+
+QList<QPointF> GameMapWidget::spreadPositions(const Territory &territory, int count, const QPointF &cityPos,
+                                              float cityRadius, float pieceSize)
+{
+    QList<QPointF> result;
+    if (count <= 0) {
+        return result;
+    }
+
+    const bool hasCity = cityRadius > 0.0f;
+    const QString cacheKey = QString("%1|%2|%3|%4").arg(territory.id).arg(count)
+                                 .arg(hasCity ? qRound(cityRadius) : 0).arg(qRound(pieceSize));
+    auto cached = m_spreadCache.constFind(cacheKey);
+    if (cached != m_spreadCache.constEnd()) {
+        return cached.value();
+    }
+
+    if (m_spreadCandidates.isEmpty()) {
+        buildSpreadCandidates();
+    }
+    const QVector<SpreadCandidate> all = m_spreadCandidates.value(territory.id);
+
+    // Pieces are taller than they are wide, so vertical gaps count for less: the
+    // layout then leaves more room between pieces stacked north-south.
+    auto dist2 = [](const QPointF &a, const QPointF &b) -> float {
+        const float dx = static_cast<float>(a.x() - b.x());
+        const float dy = static_cast<float>(a.y() - b.y()) * 0.7f;
+        return dx * dx + dy * dy;
+    };
+    auto clearOfCity = [&](const QPointF &p) {
+        return !hasCity || QLineF(p, cityPos).length() >= cityRadius;
+    };
+
+    // Usable spots: away from the border and the city. Small territories relax the
+    // border margin until there is room to choose from.
+    QVector<QPointF> cands;
+    for (float margin = pieceSize * 0.35f; ; margin *= 0.5f) {
+        cands.clear();
+        for (const SpreadCandidate &c : all) {
+            if (c.edgeDistance >= margin && clearOfCity(c.pos)) cands.append(c.pos);
+        }
+        if (cands.size() >= count * 4 || margin < 2.0f) break;
+    }
+
+    if (cands.size() < count) {
+        // Too small to spread out: a tight ring round the centroid (or the city).
+        const float radius = hasCity ? cityRadius : pieceSize * 0.3f;
+        for (int i = 0; i < count; ++i) {
+            const float angle = (count == 1 && !hasCity) ? 0.0f : i * 2.0f * float(M_PI) / count - float(M_PI) / 2;
+            const float r = (count == 1 && !hasCity) ? 0.0f : radius;
+            result.append(territory.centroid + QPointF(r * qCos(angle), r * qSin(angle)));
+        }
+        m_spreadCache.insert(cacheKey, result);
+        return result;
+    }
+
+    // Seed with farthest-point sampling: start nearest the centroid (or, with a city,
+    // as far from it as possible), then keep taking the spot farthest from all others.
+    QVector<QPointF> sites;
+    QVector<float> nearest(cands.size(), std::numeric_limits<float>::max());
+    auto absorb = [&](const QPointF &p) {
+        for (int i = 0; i < cands.size(); ++i) nearest[i] = qMin(nearest[i], dist2(cands[i], p));
+    };
+    if (hasCity) {
+        absorb(cityPos);
+    } else {
+        int best = 0;
+        for (int i = 1; i < cands.size(); ++i) {
+            if (dist2(cands[i], territory.centroid) < dist2(cands[best], territory.centroid)) best = i;
+        }
+        sites.append(cands[best]);
+        absorb(cands[best]);
+    }
+    while (sites.size() < count) {
+        int best = 0;
+        for (int i = 1; i < cands.size(); ++i) {
+            if (nearest[i] > nearest[best]) best = i;
+        }
+        sites.append(cands[best]);
+        absorb(cands[best]);
+    }
+
+    // Lloyd relaxation: move each piece to the middle of the spots closest to it, so
+    // every piece gets an even share of the territory. The city keeps its own share.
+    for (int iter = 0; iter < 8; ++iter) {
+        QVector<QPointF> sum(count, QPointF(0, 0));
+        QVector<int> n(count, 0);
+        for (const QPointF &c : cands) {
+            int best = 0;
+            float bestD = dist2(c, sites[0]);
+            for (int s = 1; s < count; ++s) {
+                const float d = dist2(c, sites[s]);
+                if (d < bestD) { bestD = d; best = s; }
+            }
+            if (hasCity && dist2(c, cityPos) < bestD) continue;
+            sum[best] += c;
+            ++n[best];
+        }
+        for (int s = 0; s < count; ++s) {
+            if (n[s] == 0) continue;
+            const QPointF target = sum[s] / n[s];
+            // Snap back onto a usable spot (a cluster's centre can fall outside a curved territory).
+            int best = 0;
+            for (int i = 1; i < cands.size(); ++i) {
+                if (dist2(cands[i], target) < dist2(cands[best], target)) best = i;
+            }
+            sites[s] = cands[best];
+        }
+    }
+
+    for (const QPointF &p : sites) result.append(p);
+    m_spreadCache.insert(cacheKey, result);
+    return result;
+}
+
+bool GameMapWidget::useVoxelPieces() const
+{
+    return m_voxelPiecesEnabled && m_voxelRenderer.isReady();
+}
+
+void GameMapWidget::renderVoxelPieces()
+{
+    if (!useVoxelPieces() || m_voxelQueue.isEmpty()) {
+        return;
+    }
+    m_voxelRenderer.render(m_voxelQueue, m_mvpMatrix, m_mapSize);
+}
+
+// Lays out cities, galleys and units. With voxel pieces on, each one is queued for
+// renderVoxelPieces() (drawn after the map reaches the screen) instead of drawing its
+// flat icon into the FBO; the layout is the same either way.
 void GameMapWidget::renderCityIcons()
 {
+    m_voxelQueue.clear();
+    const bool voxels = useVoxelPieces();
+    auto queueVoxel = [this](VoxelPieceKind kind, const QPointF &pos, float size, Player *owner) {
+        VoxelPieceRenderer::Instance inst;
+        inst.kind = kind;
+        inst.mapPos = pos;
+        inst.sizePx = size;
+        inst.teamColor = owner ? VoxelPieceRenderer::teamColorForPlayer(owner->getId()) : QColor(128, 128, 128);
+        inst.brightness = (owner && owner->isMyTurn()) ? 1.0f : 0.65f;
+        m_voxelQueue.append(inst);
+    };
+
     if (!m_iconShader || !m_cityIconTexture || !m_fortifiedCityIconTexture) {
         return;
     }
@@ -1543,6 +1602,15 @@ void GameMapWidget::renderCityIcons()
     for (const CityInfo &city : cities) {
         // Scale icon size based on territory area
         float scaledIconSize = m_iconSize * city.scale;
+
+        if (voxels) {
+            VoxelPieceKind kind = city.isMarkedForDestruction ? VoxelPieceKind::BurningCity
+                                : city.isFortified            ? VoxelPieceKind::WalledCity
+                                                              : VoxelPieceKind::City;
+            queueVoxel(kind, city.centroid, scaledIconSize, city.owner);
+            continue;
+        }
+
         float halfIconW = scaledIconSize / 2.0f;
         float halfIconH = scaledIconSize / 2.0f;
 
@@ -1689,6 +1757,13 @@ void GameMapWidget::renderCityIcons()
                     galleyPos.setY(galleyPos.y() + (j % 2 == 0 ? -8 : 8));
                 }
 
+                if (voxels) {
+                    // Stand the hull a little below the icon centre so the sail lands where the icon was.
+                    queueVoxel(VoxelPieceKind::Galley, galleyPos + QPointF(0.0, scaledIconSize * 0.15f),
+                               scaledIconSize, info.owner);
+                    continue;
+                }
+
                 // Convert position to NDC
                 float ndcX = (galleyPos.x() / m_mapSize.width()) * 2.0f - 1.0f;
                 float ndcY = 1.0f - (galleyPos.y() / m_mapSize.height()) * 2.0f;
@@ -1824,20 +1899,16 @@ void GameMapWidget::renderCityIcons()
                 if (city) {
                     // City found - use territory centroid and exclude area around it
                     cityPos = territory.centroid;
-                    // Exclusion radius is half the scaled city icon size (just the city itself)
-                    float cityScale = qBound(0.85f, qSqrt(areaRatio), 1.5f);
-                    cityExclusionRadius = (m_iconSize * cityScale) * 0.5f;  // Half the city icon size
+                    // Keep units clear of the city as it is drawn (same scale as the city pass above)
+                    float cityScale = qBound(0.75f, qSqrt(areaRatio), 2.0f);
+                    cityExclusionRadius = (m_iconSize * cityScale) * 0.6f;
                     break;
                 }
             }
 
-            // Use Poisson disc sampling to distribute units within territory bounds
-            // Seed with territory ID for deterministic positioning
-            // Use base icon size for spacing to keep it consistent across territories
-            float minDistance = m_iconSize * 0.5f;  // Consistent spacing regardless of territory size
-            QList<QPointF> positions = poissonDiscSample(territory.centroid, units.size(), minDistance,
-                                                          territory.id, m_indexImage, territory.id,
-                                                          cityPos, cityExclusionRadius);
+            // Spread the units evenly over the whole territory (one position per unit)
+            QList<QPointF> positions = spreadPositions(territory, units.size(), cityPos,
+                                                       cityExclusionRadius, scaledIconSize);
 
             // Render each unit at its distributed position
             for (int i = 0; i < units.size() && i < positions.size(); ++i) {
@@ -1859,6 +1930,19 @@ void GameMapWidget::renderCityIcons()
                     typeScale = 1.2f;
                 }
                 float finalIconSize = scaledIconSize * typeScale;
+
+                if (voxels) {
+                    // Unit type order matches m_unitIconTextures: Caesar, General, Infantry, Cavalry, Catapult
+                    static const VoxelPieceKind unitKinds[NUM_UNIT_TYPES] = {
+                        VoxelPieceKind::Caesar, VoxelPieceKind::Centurion, VoxelPieceKind::Legionary,
+                        VoxelPieceKind::Eques, VoxelPieceKind::Onager,
+                    };
+                    // The icon is centred on the point; a figure stands on it, so move its feet
+                    // down a little to keep the body where the icon was.
+                    queueVoxel(unitKinds[qBound(0, unit.unitType, NUM_UNIT_TYPES - 1)],
+                               unitPos + QPointF(0.0, finalIconSize * 0.25f), finalIconSize, unit.owner);
+                    continue;
+                }
 
                 float halfIconW = finalIconSize / 2.0f;
                 float halfIconH = finalIconSize / 2.0f;
@@ -2048,6 +2132,11 @@ void GameMapWidget::paintGL()
 
     glBindTexture(GL_TEXTURE_2D, 0);
     m_screenShader->release();
+
+    // ========================================================================
+    // PASS 3: 3D voxel pieces, at screen resolution on top of the map
+    // ========================================================================
+    renderVoxelPieces();
 }
 
 void GameMapWidget::updateMvpMatrix()

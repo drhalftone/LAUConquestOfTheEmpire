@@ -1,4 +1,5 @@
 #include "mapwidget.h"
+#include "voxelicons.h"
 #include "mapgraph.h"
 #include "gamepiece.h"
 #include "player.h"
@@ -435,7 +436,7 @@ void MapWidget::paintEvent(QPaintEvent *event)
                 }
 
                 // Load and draw the icon
-                QPixmap icon(iconPath);
+                QPixmap icon = VoxelIcons::pixmap(iconPath, playerId);
                 if (!icon.isNull()) {
                     // Scale icon to fit (about 70% of diameter)
                     int baseIconSize = static_cast<int>(radius * 1.4);

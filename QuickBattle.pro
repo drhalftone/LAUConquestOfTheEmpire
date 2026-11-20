@@ -22,6 +22,9 @@ SOURCES += \
     aiplayer.cpp \
     gamelog.cpp \
     gamemapwidget.cpp \
+    voxelpieces.cpp \
+    voxelicons.cpp \
+    voxelpiecerenderer.cpp \
     moveenumeratorwidget.cpp \
     ai/combatsimulator.cpp \
     ai/aidecisionmaker.cpp \
@@ -43,6 +46,9 @@ HEADERS += \
     playerinfowidget.h \
     gamelog.h \
     gamemapwidget.h \
+    voxelpieces.h \
+    voxelicons.h \
+    voxelpiecerenderer.h \
     moveenumeratorwidget.h \
     ai/combatsimulator.h \
     ai/aidecisionmaker.h \
