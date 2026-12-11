@@ -1489,7 +1489,7 @@ void MapWidget::closeEvent(QCloseEvent *event)
     msgBox.setText("Closing the map will exit the game.\n\n"
                    "All unsaved progress will be lost!\n\n"
                    "Do you want to save your game before exiting?");
-    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
     msgBox.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     msgBox.setDefaultButton(QMessageBox::Save);
 
@@ -1508,7 +1508,7 @@ void MapWidget::closeEvent(QCloseEvent *event)
             confirmBox.setWindowTitle("Exit Without Saving");
             confirmBox.setText("Cannot save mid-turn.\n\n"
                                "Do you still want to exit and lose your progress?");
-            confirmBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            confirmBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             confirmBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
             confirmBox.setDefaultButton(QMessageBox::No);
 
@@ -1564,7 +1564,7 @@ void MapWidget::saveGame()
         msgBox.setWindowTitle("Cannot Save");
         msgBox.setText("You can only save at the start of a player's turn.\n"
                        "Please finish the current turn before saving.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -1791,13 +1791,13 @@ void MapWidget::saveGame()
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Game Saved");
         msgBox.setText(QString("Game saved successfully to:\n%1").arg(fileName));
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
     } else {
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Save Failed");
         msgBox.setText(QString("Failed to save game to:\n%1").arg(fileName));
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
     }
 }
@@ -1827,7 +1827,7 @@ void MapWidget::loadGame()
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Load Failed");
         msgBox.setText(QString("Failed to open file:\n%1").arg(fileName));
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -1840,7 +1840,7 @@ void MapWidget::loadGame()
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Load Failed");
         msgBox.setText("Invalid save file format.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -1849,7 +1849,7 @@ void MapWidget::loadGame()
     msgBox.setWindowTitle("Load Not Implemented");
     msgBox.setText("Loading games is not yet fully implemented.\n"
                    "This will require recreating the entire game state.");
-    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
     msgBox.exec();
 
     // TODO: Implement full game state restoration
@@ -1886,7 +1886,7 @@ void MapWidget::showAbout()
                    "<li>Capture enemy generals and negotiate ransoms</li>"
                    "</ul>"
                    "<p>Developed with Qt C++</p>");
-    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
     msgBox.exec();
 }
 

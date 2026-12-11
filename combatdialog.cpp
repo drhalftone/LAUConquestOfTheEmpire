@@ -101,8 +101,7 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
         // Add victory icon and message in horizontal layout
         QHBoxLayout *messageLayout = new QHBoxLayout();
         QLabel *iconLabel = new QLabel();
-        QPixmap victoryPixmap(":/images/victoryIcon.png");
-        iconLabel->setPixmap(victoryPixmap.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        iconLabel->setPixmap(VoxelIcons::dialogPixmap(":/images/victoryIcon.png"));
         iconLabel->setAlignment(Qt::AlignCenter);
         messageLayout->addWidget(iconLabel);
 
@@ -137,8 +136,7 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
         // Add victory icon and message in horizontal layout
         QHBoxLayout *messageLayout = new QHBoxLayout();
         QLabel *iconLabel = new QLabel();
-        QPixmap victoryPixmap(":/images/victoryIcon.png");
-        iconLabel->setPixmap(victoryPixmap.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        iconLabel->setPixmap(VoxelIcons::dialogPixmap(":/images/victoryIcon.png"));
         iconLabel->setAlignment(Qt::AlignCenter);
         messageLayout->addWidget(iconLabel);
 
@@ -225,7 +223,7 @@ void CombatDialog::showCombatResult(const QString &title, const QString &message
     QMessageBox msgBox(this);
     msgBox.setWindowTitle(title);
     msgBox.setText(message);
-    msgBox.setIconPixmap(QPixmap(":/images/combatIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/combatIcon.png"));
 
     // Auto-close after delay if both players are AI
     if (m_attackerIsAI && m_defenderIsAI) {
@@ -978,6 +976,8 @@ void CombatDialog::onRollComplete(int dieValue, QObject *senderObj)
             resultMessage = QString("MISS! Roll: %1 + Advantage: %2 = %3\n\nDefending troop (ID: %4) survived.")
                                 .arg(dieValue).arg(advantage).arg(dieValue + advantage).arg(defendingPiece->getSerialNumber());
         }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(defendingPiece);
         showCombatResult("Combat Result", resultMessage);
 
         // Release the targeted button visual feedback
@@ -1034,6 +1034,8 @@ void CombatDialog::onRollComplete(int dieValue, QObject *senderObj)
             resultMessage = QString("MISS! Roll: %1 + Advantage: %2 = %3\n\nAttacking troop (ID: %4) survived.")
                                 .arg(dieValue).arg(advantage).arg(dieValue + advantage).arg(attackingPiece->getSerialNumber());
         }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(attackingPiece);
         showCombatResult("Combat Result", resultMessage);
 
         // Release the targeted button visual feedback
@@ -1097,6 +1099,8 @@ void CombatDialog::onRollComplete(int dieValue, QObject *senderObj)
             resultMessage = QString("MISS! Roll: %1 (needed 3+)\n\nDefending galley (ID: %2) survived.")
                                 .arg(dieValue).arg(galley->getSerialNumber());
         }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(galley);
         showCombatResult("Naval Combat Result", resultMessage);
 
         // Release the targeted button visual feedback
@@ -1138,6 +1142,8 @@ void CombatDialog::onRollComplete(int dieValue, QObject *senderObj)
             resultMessage = QString("MISS! Roll: %1 (needed 3+)\n\nAttacking galley (ID: %2) survived.")
                                 .arg(dieValue).arg(galley->getSerialNumber());
         }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(galley);
         showCombatResult("Naval Combat Result", resultMessage);
 
         // Release the targeted button visual feedback
@@ -1259,7 +1265,7 @@ void CombatDialog::onRetreatClicked()
     QMessageBox retreatMsg(this);
     retreatMsg.setWindowTitle("Retreat");
     retreatMsg.setText("Attacker has retreated! Surviving troops have returned to their previous territory.");
-    retreatMsg.setIconPixmap(QPixmap(":/images/retreatIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    retreatMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/retreatIcon.png"));
     retreatMsg.setStandardButtons(QMessageBox::Ok);
     if (m_attackerIsAI && m_defenderIsAI) {
         QTimer::singleShot(1500, &retreatMsg, &QMessageBox::accept);
@@ -1457,6 +1463,7 @@ bool CombatDialog::checkCombatEnd()
             } else if (type == GamePiece::Type::Catapult) {
                 m_defendingPlayer->removeCatapult(static_cast<CatapultPiece*>(troop));
             }
+            m_mapWidget->explodePiece(troop);
             troop->deleteLater();
         }
         qDebug() << "Removed" << defeatedTroops.size() << "defeated troops";
@@ -1484,7 +1491,7 @@ bool CombatDialog::checkCombatEnd()
                         "• Money + 100 talent bonus")
                 .arg(m_defendingPlayer->getId())
                 .arg(m_attackingPlayer->getId()));
-            captureMsg.setIconPixmap(QPixmap(":/images/deadIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            captureMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/deadIcon.png"));
             if (m_attackerIsAI && m_defenderIsAI) {
                 QTimer::singleShot(2000, &captureMsg, &QMessageBox::accept);
             }
@@ -1580,6 +1587,7 @@ bool CombatDialog::checkCombatEnd()
             // Kill all defeated Caesars
             for (CaesarPiece *caesar : defeatedCaesars) {
                 m_defendingPlayer->removeCaesar(caesar);
+                m_mapWidget->explodePiece(caesar);
                 caesar->deleteLater();
             }
 
@@ -1599,7 +1607,7 @@ bool CombatDialog::checkCombatEnd()
                 .arg(generals.size())
                 .arg(infantry.size() + cavalry.size() + catapults.size() + galleys.size())
                 .arg(capturedMoney + 100));
-            eliminationMsg.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            eliminationMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
             eliminationMsg.setStandardButtons(QMessageBox::Ok);
             if (m_attackerIsAI && m_defenderIsAI) {
                 QTimer::singleShot(2000, &eliminationMsg, &QMessageBox::accept);
@@ -1639,7 +1647,7 @@ bool CombatDialog::checkCombatEnd()
                 msgBox.setText(QString("Defender's General %1 #%2 has been defeated.\n\nAI chooses to capture.")
                     .arg(general->getPlayer())
                     .arg(general->getNumber()));
-                msgBox.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
                 msgBox.addButton(QMessageBox::Ok);
                 QTimer::singleShot(1500, &msgBox, &QMessageBox::accept);
                 msgBox.exec();
@@ -1649,7 +1657,7 @@ bool CombatDialog::checkCombatEnd()
                 msgBox.setText(QString("Defender's General %1 #%2 has been defeated.\n\nDo you want to capture this general?")
                     .arg(general->getPlayer())
                     .arg(general->getNumber()));
-                msgBox.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
                 QPushButton *captureButton = msgBox.addButton("Capture", QMessageBox::YesRole);
                 msgBox.addButton("Kill", QMessageBox::NoRole);
                 msgBox.exec();
@@ -1673,6 +1681,7 @@ bool CombatDialog::checkCombatEnd()
                 qDebug() << "Killing general";
                 // Kill the general - remove and delete later
                 m_defendingPlayer->removeGeneral(general);
+                m_mapWidget->explodePiece(general);
                 general->deleteLater();
                 qDebug() << "General killed successfully";
             }
@@ -1718,7 +1727,7 @@ bool CombatDialog::checkCombatEnd()
         QMessageBox attackerWinsMsg(this);
         attackerWinsMsg.setWindowTitle("Combat Over");
         attackerWinsMsg.setText(conquestMessage);
-        attackerWinsMsg.setIconPixmap(QPixmap(":/images/victoryIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        attackerWinsMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/victoryIcon.png"));
         attackerWinsMsg.setStandardButtons(QMessageBox::Ok);
         if (m_attackerIsAI && m_defenderIsAI) {
             QTimer::singleShot(1500, &attackerWinsMsg, &QMessageBox::accept);
@@ -1738,6 +1747,7 @@ bool CombatDialog::checkCombatEnd()
             for (GalleyPiece *galley : defeatedGalleys) {
                 qDebug() << "Destroying docked galley" << galley->getSerialNumber() << "- losing side in land combat";
                 m_defendingPlayer->removeGalley(galley);
+                m_mapWidget->explodePiece(galley);
                 galley->deleteLater();
             }
             if (!defeatedGalleys.isEmpty()) {
@@ -1792,6 +1802,7 @@ bool CombatDialog::checkCombatEnd()
             } else if (type == GamePiece::Type::Catapult) {
                 m_attackingPlayer->removeCatapult(static_cast<CatapultPiece*>(troop));
             }
+            m_mapWidget->explodePiece(troop);
             troop->deleteLater();
         }
         qDebug() << "Removed" << defeatedTroops.size() << "defeated troops";
@@ -1819,7 +1830,7 @@ bool CombatDialog::checkCombatEnd()
                         "• Money + 100 talent bonus")
                 .arg(m_attackingPlayer->getId())
                 .arg(m_defendingPlayer->getId()));
-            captureMsg.setIconPixmap(QPixmap(":/images/deadIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            captureMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/deadIcon.png"));
             if (m_attackerIsAI && m_defenderIsAI) {
                 QTimer::singleShot(2000, &captureMsg, &QMessageBox::accept);
             }
@@ -1913,6 +1924,7 @@ bool CombatDialog::checkCombatEnd()
             // Kill all defeated Caesars
             for (CaesarPiece *caesar : defeatedCaesars) {
                 m_attackingPlayer->removeCaesar(caesar);
+                m_mapWidget->explodePiece(caesar);
                 caesar->deleteLater();
             }
 
@@ -1932,7 +1944,7 @@ bool CombatDialog::checkCombatEnd()
                 .arg(generals.size())
                 .arg(infantry.size() + cavalry.size() + catapults.size() + galleys.size())
                 .arg(capturedMoney + 100));
-            takeoverMsg.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            takeoverMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
             if (m_attackerIsAI && m_defenderIsAI) {
                 QTimer::singleShot(2000, &takeoverMsg, &QMessageBox::accept);
             }
@@ -1971,7 +1983,7 @@ bool CombatDialog::checkCombatEnd()
                 msgBox.setText(QString("Attacker's General %1 #%2 has been defeated.\n\nAI chooses to capture.")
                     .arg(general->getPlayer())
                     .arg(general->getNumber()));
-                msgBox.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
                 msgBox.addButton(QMessageBox::Ok);
                 QTimer::singleShot(1500, &msgBox, &QMessageBox::accept);
                 msgBox.exec();
@@ -1981,7 +1993,7 @@ bool CombatDialog::checkCombatEnd()
                 msgBox.setText(QString("Attacker's General %1 #%2 has been defeated.\n\nDo you want to capture this general?")
                     .arg(general->getPlayer())
                     .arg(general->getNumber()));
-                msgBox.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
                 QPushButton *captureButton = msgBox.addButton("Capture", QMessageBox::YesRole);
                 msgBox.addButton("Kill", QMessageBox::NoRole);
                 msgBox.exec();
@@ -2005,6 +2017,7 @@ bool CombatDialog::checkCombatEnd()
                 qDebug() << "Killing general";
                 // Kill the general - remove and delete later
                 m_attackingPlayer->removeGeneral(general);
+                m_mapWidget->explodePiece(general);
                 general->deleteLater();
                 qDebug() << "General killed successfully";
             }
@@ -2029,6 +2042,7 @@ bool CombatDialog::checkCombatEnd()
             for (GalleyPiece *galley : defeatedGalleys) {
                 qDebug() << "Destroying docked galley" << galley->getSerialNumber() << "- losing side in land combat";
                 m_attackingPlayer->removeGalley(galley);
+                m_mapWidget->explodePiece(galley);
                 galley->deleteLater();
             }
             if (!defeatedGalleys.isEmpty()) {
@@ -2039,7 +2053,7 @@ bool CombatDialog::checkCombatEnd()
         QMessageBox defenderWinsMsg(this);
         defenderWinsMsg.setWindowTitle("Combat Over");
         defenderWinsMsg.setText("Defender Wins! Territory successfully defended.");
-        defenderWinsMsg.setIconPixmap(QPixmap(":/images/deadIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        defenderWinsMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/deadIcon.png"));
         defenderWinsMsg.setStandardButtons(QMessageBox::Ok);
         if (m_attackerIsAI && m_defenderIsAI) {
             QTimer::singleShot(1500, &defenderWinsMsg, &QMessageBox::accept);
@@ -2075,8 +2089,9 @@ void CombatDialog::done(int result)
         m_rollingDie->hide();
     }
 
-    // Reset map view to normal zoom
-    m_mapWidget->resetView();
+    // Animate map back out to normal zoom. If another combat follows immediately,
+    // its zoomToTerritory() interrupts this and pans straight to the next territory.
+    m_mapWidget->animateResetView();
 
     QDialog::done(result);
 }

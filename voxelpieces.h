@@ -52,6 +52,19 @@ enum class VoxelPieceKind {
     City,
     WalledCity,
     BurningCity,
+
+    // Dialog icons: scenes drawn only as images (VoxelIcons), never as map pieces.
+    Emblem,       // the emperor's bust in a laurel wreath (the game's emblem)
+    Charge,       // a legionary charging, pilum raised (combat)
+    Victory,      // a legionary raising his sword (victory)
+    Fallen,       // a legionary lying dead on the grass (defeat)
+    Retreat,      // a legionary running away, his shield dropped (retreat)
+    Captive,      // a legionary behind the bars of a cage (capture)
+    WallWorks,    // a wall going up behind scaffolding (building walls)
+    Flag,         // a player's flag on a pole
+
+    // Drawn on the map, but not a game piece.
+    IncomeMarker, // a player's banner (vexillum) on the income track, on a round base
     Count
 };
 
@@ -61,6 +74,9 @@ VoxelModel build(VoxelPieceKind kind);
 
 // The same, built once and kept (GUI thread only).
 const VoxelModel &model(VoxelPieceKind kind);
+
+// True for pieces that stand on the map; false for the dialog icon scenes.
+inline bool isMapPiece(VoxelPieceKind kind) { return kind <= VoxelPieceKind::BurningCity; }
 
 // Every face with no voxel beside it, never the bottom (the camera always looks down).
 QVector<VoxelFace> exposedFaces(const VoxelModel &model);
@@ -77,9 +93,15 @@ float yawDegrees(VoxelPieceKind kind);
 // The camera looks down on pieces from the south, this many degrees above the ground.
 constexpr float ELEVATION_DEGREES = 40.0f;
 
+// The camera height for an icon: ELEVATION_DEGREES for map pieces, lower for the
+// dialog scenes so they read front-on like the pixel art.
+float iconElevationDegrees(VoxelPieceKind kind);
+
 // The color that tints a player's TEAM voxels ('A'..'F'). A null QChar gives the
 // neutral imperial red of the original models.
 QColor teamColor(QChar playerId);
+// The same hues at full saturation, for markers that must stand out (the income track).
+QColor vividTeamColor(QChar playerId);
 }
 
 #endif // VOXELPIECES_H

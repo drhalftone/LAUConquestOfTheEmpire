@@ -10,6 +10,7 @@ uniform mat4 mvp;          // map zoom/pan: map NDC -> screen NDC
 uniform mat4 bones[8];     // bone pose, voxel units
 uniform mat4 orient;       // model axes -> map axes (x east, y south, z up), in map pixels
 uniform vec2 basePos;      // where the piece stands, map pixels
+uniform float lift;        // how far above the ground it stands (a galley's deck), map pixels
 uniform vec2 mapSize;      // map pixels
 uniform float cosElev;     // camera elevation above the ground
 uniform float sinElev;
@@ -24,6 +25,7 @@ void main() {
     int b = int(bone + 0.5);
     vec4 local = bones[b] * vec4(position, 1.0);
     vec3 w = (orient * vec4(local.xyz, 1.0)).xyz;
+    w.z += lift;
     vec3 n = normalize(mat3(orient) * mat3(bones[b]) * normal);
 
     // Tilted orthographic view from the south: ground depth is foreshortened by

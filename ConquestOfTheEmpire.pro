@@ -53,6 +53,8 @@ contains(DEFINES, USE_OPENGL_MAP) {
     SOURCES += \
         gamemapwidget.cpp \
         voxelpiecerenderer.cpp \
+        voxeldebris.cpp \
+        voxelroads.cpp \
         playerinfowidget.cpp \
         combatdialog.cpp \
         troopselectiondialog.cpp \
@@ -66,6 +68,8 @@ contains(DEFINES, USE_OPENGL_MAP) {
     HEADERS += \
         gamemapwidget.h \
         voxelpiecerenderer.h \
+        voxeldebris.h \
+        voxelroads.h \
         playerinfowidget.h \
         combatdialog.h \
         troopselectiondialog.h \

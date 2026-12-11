@@ -588,9 +588,24 @@ Parts temple()
     return ps;
 }
 
-Part turf(double r)
+// The ground a city stands on: a patch of grass with a ragged edge, not a disk. Its
+// radius wanders round the base radius r in a few lumps (up to `lumps` voxels either
+// way), and the rim is roughened voxel by voxel, so no two sides look alike.
+double turfRadius(double r, double lumps, double x, double y)
 {
-    return P(cone(0, 0, 0, 1, r, r), picker({"#5a6a3a", "#4e5e34", "#66753f"}));
+    const double a = std::atan2(y, x);
+    const double wave = 0.5 * std::sin(3 * a + 0.7) + 0.3 * std::sin(5 * a + 2.1) + 0.2 * std::sin(9 * a + 4.0);
+    const double h = std::sin(jsRound(x) * 12.9898 + jsRound(y) * 78.233) * 43758.5453;
+    const double grain = h - std::floor(h);   // 0..1, fixed for each voxel column
+    return r + lumps * wave + (grain - 0.5) * 1.6;
+}
+
+Part turf(double r, double lumps)
+{
+    const double reach = r + lumps + 1;
+    return P(Shape{V3{-reach, -reach, 0}, V3{reach, reach, 1},
+                   [r, lumps](double x, double y, double) { return std::hypot(x, y) <= turfRadius(r, lumps, x, y); }},
+             picker({"#5a6a3a", "#4e5e34", "#66753f"}));
 }
 
 const QVector<HouseSpec> CITY_HOUSES = {
@@ -601,8 +616,11 @@ const QVector<HouseSpec> CITY_HOUSES = {
 Parts cityParts()
 {
     Parts ps;
-    ps << turf(12.5);
-    ps << P(box(-12, 12, -1, 1, 1, 1), Paint("#8a7a62")) << P(box(-1, 1, -12, 12, 1, 1), Paint("#8a7a62")); // paved crossroads
+    ps << turf(12.8, 1.3);
+    ps << P(Shape{V3{-15, -15, 1}, V3{15, 15, 1}, [](double x, double y, double) {   // paved crossroads, out to the grass edge
+                return (std::abs(x) <= 1 || std::abs(y) <= 1) && std::hypot(x, y) <= turfRadius(12.8, 1.3, x, y) - 1;
+            }},
+            Paint("#8a7a62"));
     ps << temple();
     for (const HouseSpec &h : CITY_HOUSES) ps << house(h);
     ps << banner(0, -3.5, -4.2, 9, TEAM);
@@ -644,7 +662,7 @@ VoxelModel walledCity()
         towers << V3{std::cos(a) * 11, std::sin(a) * 11, 0};
 
     Parts ps;
-    ps << turf(13);
+    ps << turf(14.5, 1.0);   // wide enough for the corner towers to stand on
     ps << temple();
     for (const HouseSpec &h : QVector<HouseSpec>{{-6, -3, 3, 3, 4}, {-5, 4, 3, 3, 5}, {5, -5, 3, 3, 4}, {5, 5, 3, 3, 4}})
         ps << house(h);
@@ -669,6 +687,313 @@ VoxelModel walledCity()
     return sculpt(ps, rig);
 }
 
+// ---------- Dialog icons ----------
+// Not in the original: little scenes for the game's dialogs, in the style of the
+// pixel-art icons they replace (front-on, chunky chibi soldiers with big heads), sculpted
+// with the same tools and palette as the pieces. Drawn only as icons, from a low camera
+// (see VoxelPieces::iconElevationDegrees).
+
+const Paint SKIN_D("#c08a68");
+const Paint HAIR("#d8b060");
+const Paint BERRY("#c02828");
+const Paint BLOOD("#8a1010");
+const Paint IRON("#8a9098");
+const Paint IRON_D("#5c626c");
+const Paint BLADE("#e0e4ec");
+const QVector<Paint> LEAVES = {"#3f9a30", "#5ab83a", "#2f7f28"};
+const QVector<Paint> GRASS = {"#6ab83a", "#5aa834", "#7cc444"};
+const QVector<Paint> CREAM = {"#ecdcb4", "#e2cfa0", "#f2e6c4", "#d8c494"};
+
+// Moves parts by m (rotate, then translate) as if they had been sculpted there, so a
+// figure can lean into a run or lie on the ground.
+Parts transformed(const Parts &parts, const QMatrix4x4 &m)
+{
+    const QMatrix4x4 inv = m.inverted();
+    auto toLocal = [inv](double x, double y, double z) {
+        return inv.map(QVector3D(float(x), float(y), float(z)));
+    };
+    Parts out;
+    for (const Part &p : parts) {
+        Part q = p;
+        V3 lo{1e9, 1e9, 1e9}, hi{-1e9, -1e9, -1e9};
+        for (int c = 0; c < 8; ++c) {
+            const QVector3D t = m.map(QVector3D(float(c & 1 ? p.s.max[0] : p.s.min[0]),
+                                                float(c & 2 ? p.s.max[1] : p.s.min[1]),
+                                                float(c & 4 ? p.s.max[2] : p.s.min[2])));
+            for (int i = 0; i < 3; ++i) {
+                lo[i] = std::min(lo[i], double(t[i]));
+                hi[i] = std::max(hi[i], double(t[i]));
+            }
+        }
+        q.s.min = lo;
+        q.s.max = hi;
+        const InFn in = p.s.in;
+        q.s.in = [in, toLocal](double x, double y, double z) {
+            const QVector3D l = toLocal(x, y, z);
+            return in(l.x(), l.y(), l.z());
+        };
+        if (p.c) {
+            const ColorFn c = p.c;
+            q.c = [c, toLocal](double x, double y, double z) {
+                const QVector3D l = toLocal(x, y, z);
+                return c(l.x(), l.y(), l.z());
+            };
+        }
+        out << q;
+    }
+    return out;
+}
+
+// A chibi legionary, as in the pixel art: big head, short body. Faces +x; hips at
+// z 7, shoulders at z 13, head at z 18.5. The ankles (feet) and hands set the pose.
+struct Stance {
+    V3 footL, footR;
+    V3 handL, handR;
+};
+
+enum class Armor { Steel, Gold };
+
+Parts chibiLegionary(const Stance &s, Armor armor, const Paint &helmet, bool crest)
+{
+    Parts ps;
+    auto leg = [&ps](const V3 &hip, const V3 &foot) {
+        ps << P(box(foot[0] - 1.2, foot[0] + 2.2, foot[1] - 1.1, foot[1] + 1.1, foot[2] - 1, foot[2]), LEATHER);
+        const double ankle = foot[2];
+        ps << P(rod(foot, hip, 1.25), [ankle](double, double, double z) {                          // laced shins
+            return z < ankle + 3 && jsRound(z) % 2 ? LEATHER : SKIN;
+        });
+    };
+    leg(V3{0, 2.2, 7}, s.footL);
+    leg(V3{0, -2.2, 7}, s.footR);
+    // Team tunic, with a skirt of leather strips (pteruges) over it.
+    ps << P(cone(0, 0, 5.5, 9.5, 3.9, 3.4), TEAM);
+    ps << P(cone(0, 0, 6, 9, 4.2, 3.7), [](double x, double y, double) {
+        return jsRound(std::atan2(y, x) * 5) % 2 ? LEATHER : Paint("#8a6238");
+    });
+    ps << CUT(cone(0, 0, 5.5, 7.5, 3.0, 3.0));
+    if (armor == Armor::Steel) {                                                                  // lorica segmentata
+        ps << P(ball(0, 0, 11.5, 3.2, 4.0, 3.6), band(STEEL, STEEL_D));
+        ps << sym(P(ball(-0.2, 4.0, 13.4, 1.9, 1.7, 1.5), band(STEEL, STEEL_D)));
+    } else {                                                                                      // gold muscle cuirass
+        ps << P(ball(0, 0, 11.5, 3.2, 4.0, 3.6), GOLD);
+        ps << sym(P(ball(2.9, 1.5, 12.2, 0.9, 1.3, 1.2), Paint("#ecc858")));
+        ps << sym(P(ball(-0.2, 4.0, 13.4, 1.9, 1.7, 1.5), GOLD));
+    }
+    ps << P(box(-3.4, 3.4, -4.1, 4.1, 8.6, 9.4), Paint("#c89830"));                                // belt
+    ps << P(rod({0, 4.6, 13.2}, s.handL, 1.1), SKIN) << P(ball(s.handL[0], s.handL[1], s.handL[2], 1.0), SKIN);
+    ps << P(rod({0, -4.6, 13.2}, s.handR, 1.1), SKIN) << P(ball(s.handR[0], s.handR[1], s.handR[2], 1.0), SKIN);
+    ps << sym(P(rod({0, 4.6, 13.2}, {0.4, 5.0, 11.8}, 1.25), TEAM));                               // sleeves
+    ps << P(ball(0.3, 0, 18.5, 3.3, 3.2, 3.4), SKIN);                                              // the big head
+    ps << sym(P(box(3, 3, 1, 1, 19, 19), EYE));
+    ps << P(box(3, 3, 0, 0, 17, 17), SKIN_D);                                                      // mouth
+    ps << P(ball(-0.3, 0, 20.4, 3.7, 3.6, 2.9), helmet);                                           // helmet bowl
+    ps << P(box(2.6, 3.4, -3.4, 3.4, 20.4, 21.0), GOLD);                                           // brow band
+    ps << sym(P(box(0.6, 2.2, 2.9, 3.5, 16.2, 19.6), helmet));                                     // cheek guards
+    ps << P(box(-3.8, -2.0, -3.2, 3.2, 17, 18.4), helmet);                                         // neck guard
+    if (crest) ps << P(ball(-0.6, 0, 24.4, 4.0, 1.1, 2.4), TEAM);                                  // crest, front to back
+    return ps;
+}
+
+// Combat: a wide fighting stance, spear held high across the body, big shield on his left.
+VoxelModel charge()
+{
+    Parts ps = chibiLegionary({{1.5, 5.5, 1}, {-1, -5.5, 1}, {3.6, 5.6, 11}, {4.6, -5.4, 20}},
+                              Armor::Steel, STEEL, true);
+    // A rounded scutum: team face, gold rim, steel boss.
+    auto inShield = [](double, double y, double z) {
+        return std::pow(std::abs(y - 6.5) / 5.0, 4) + std::pow(std::abs(z - 10.5) / 7.5, 4);
+    };
+    ps << P(Shape{V3{4.2, 1.5, 3}, V3{5.4, 11.5, 18}, [inShield](double x, double y, double z) {
+                return inShield(x, y, z) <= 1.0;
+            }},
+            [inShield](double x, double y, double z) { return inShield(x, y, z) > 0.62 ? GOLD : TEAM; });
+    ps << P(ball(5.6, 6.5, 10.5, 1.1, 1.7, 1.7), STEEL);
+    ps << P(rod({5.4, 6, 1}, {4.4, -10, 28}, 0.65), WOOD);                                         // spear
+    ps << P(rod({4.4, -10, 28}, {4.1, -12.5, 32}, 0.8, 0.3), BLADE);
+    return sculpt(ps);
+}
+
+// Victory: gold armour and helmet, red cape, sword thrust up to the sky.
+VoxelModel victory()
+{
+    Parts ps = chibiLegionary({{0.4, 2.6, 1}, {0.4, -2.6, 1}, {1.2, 5.6, 8}, {0.8, -5.8, 21.5}},
+                              Armor::Gold, GOLD, true);
+    ps << P(ball(-3.1, 0, 10.5, 1.0, 5.4, 8.5), TEAM);                                             // cape
+    ps << CUT(box(-6, 0, -8, 8, -4, 1.5));
+    ps << sym(P(rod({0.9, 2.2, 1.5}, {0.9, 2.3, 5}, 1.15), GOLD));                                  // greaves
+    ps << P(rod({-0.6, -5.8, 22.5}, {2.2, -5.8, 22.5}, 0.55), GOLD);                                // cross-guard
+    ps << P(rod({0.8, -5.8, 23}, {0.8, -5.8, 33}, 0.75, 0.35), Paint("#cfe4f4"));                   // blade
+    ps << P(ball(0.8, -5.8, 20.3, 0.7), GOLD);                                                     // pommel
+    return sculpt(ps);
+}
+
+// Defeat: fallen on his back on an oval of grass, sword dropped, blood beside him.
+VoxelModel fallen()
+{
+    Parts body = chibiLegionary({{0, 3, 1}, {0.5, -3.2, 1}, {1.2, 8.5, 13}, {2.5, -7.5, 9}},
+                                Armor::Steel, STEEL, true);
+    QMatrix4x4 lay;   // tip him over backwards: front to the sky, head toward -x
+    lay.translate(8, 0, 4.5);
+    lay.rotate(-90, 0, 1, 0);
+
+    Parts ps;
+    ps << P(Shape{V3{-15, -12, 0}, V3{15, 12, 1}, [](double x, double y, double) {
+                return (x / 15) * (x / 15) + (y / 12) * (y / 12) <= 1.0;
+            }},
+            picker(GRASS));
+    ps << P(Shape{V3{-7, 5, 1}, V3{1, 11, 1}, [](double x, double y, double) {
+                const double a = (x + 3) / 3.6, b = (y - 8) / 2.6, c = (x + 0.5) / 1.4, d = (y - 5.6) / 1.1;
+                return a * a + b * b <= 1.0 || c * c + d * d <= 1.0;
+            }},
+            BLOOD);
+    ps << transformed(body, lay);
+    ps << P(rod({12.5, -1.8, 1.6}, {6.5, 6, 1.6}, 0.7), BLADE);                                    // dropped sword
+    ps << P(rod({5, 4.6, 1.6}, {7.4, 6.8, 1.6}, 0.6), GOLD);
+    return sculpt(ps);
+}
+
+// Retreat: running for his life, leaning into a long stride, arms pumping.
+VoxelModel retreat()
+{
+    Parts runner = chibiLegionary({{5.5, 1.8, 2.5}, {-5, -1.6, 4.5}, {-3.5, 5.0, 10}, {4.2, -5.0, 12.5}},
+                                  Armor::Steel, STEEL, true);
+    QMatrix4x4 lean;
+    lean.rotate(16, 0, 1, 0);   // top toward +x, the way he runs
+    return sculpt(transformed(runner, lean));
+}
+
+// Capture: the upper body of a legionary behind bars, hands up gripping them.
+VoxelModel captive()
+{
+    Parts ps = chibiLegionary({{0, 2.2, 1}, {0, -2.2, 1}, {4.0, 7, 23}, {4.0, -7, 23}},
+                              Armor::Steel, STEEL, false);
+    ps << CUT(box(-10, 10, -10, 10, -2, 6.5));                                                     // only the upper body shows
+    for (double y : {-11.0, -7.0, -2.0, 2.0, 7.0, 11.0}) {
+        ps << P(rod({5, y, 6.5}, {5, y, 30}, 0.7), [](double x, double, double) { return x >= 5 ? IRON : IRON_D; });
+    }
+    return sculpt(ps);
+}
+
+// Building walls: courses of cream ashlar rising unevenly behind scaffolding, a column
+// at one end, a worker on the top deck and loose blocks at the foot.
+VoxelModel wallWorks()
+{
+    Parts ps;
+    auto ashlar = [](double, double y, double z) {
+        const int iy = jsRound(y), iz = jsRound(z);
+        const int row = iz / 2;
+        if (iz % 2 == 0 || (iy + 13 + (row % 2) * 2) % 4 == 0) return Paint("#b8a88a");           // mortar joints
+        return pick(CREAM);
+    };
+    ps << P(box(-3, 2, -12, 12, 0, 18), ashlar);
+    ps << CUT(box(-4, 3, 4, 13, 15, 19)) << CUT(box(-4, 3, 8, 13, 12, 19));                         // unfinished top
+    ps << P(box(-2, 1.5, 5, 8, 15, 16.5), pick(CREAM)) << P(box(-1, 2, 0, 3, 19, 20.5), pick(CREAM));
+    ps << P(rod({0, -14, 0}, {0, -14, 20}, 1.9), Paint("#efe2c0"));                                // column
+    ps << P(box(-2.4, 2.4, -16.4, -11.6, 20, 21.5), Paint("#e2d2aa"));                             // its capital
+    for (double y : {-12.0, -2.0, 6.0, 13.0})
+        ps << P(rod({5, y, 0}, {5, y, 21}, 0.55), WOOD);                                           // scaffold posts
+    for (double z : {10.0, 18.0}) {
+        ps << P(box(3.5, 6.5, -13, 14, z, z + 0.6), [](double, double y, double) {                  // plank decks
+            return jsRound(y) % 5 == 0 ? WOOD_D : Paint("#9a6a3a");
+        });
+    }
+    ps << P(rod({5.4, 6, 1}, {5.4, 13, 9.5}, 0.35), WOOD) << P(rod({5.4, 13, 1}, {5.4, 6, 9.5}, 0.35), WOOD);       // X braces
+    ps << P(rod({5.4, 6, 11}, {5.4, 13, 17.5}, 0.35), WOOD) << P(rod({5.4, 13, 11}, {5.4, 6, 17.5}, 0.35), WOOD);
+    // The worker: blue breeches, team tunic, red cap.
+    ps << P(rod({5, -8.6, 19}, {5, -8.6, 22}, 0.6), Paint("#3050a0")) << P(rod({5, -7.4, 19}, {5, -7.4, 22}, 0.6), Paint("#3050a0"));
+    ps << P(ball(5, -8, 23.8, 1.1, 1.5, 2), TEAM);
+    ps << P(ball(5.2, -8, 26.6, 1.2), SKIN) << P(ball(5.0, -8, 27.6, 1.0, 1.0, 0.5), Paint("#c03020"));
+    ps << P(rod({5, -6.8, 24.5}, {5.8, -5, 23}, 0.45), SKIN);
+    ps << P(box(5, 9, -14, -10, 0, 2.5), pick(CREAM)) << P(box(6, 9, -9, -6, 0, 1.6), pick(CREAM)); // loose blocks
+    return sculpt(ps);
+}
+
+// A player's flag: a cloth with a fold in it, flying from a pole on a small foot.
+VoxelModel flag()
+{
+    Parts ps;
+    ps << P(cone(0, 0, 0, 1.5, 2.2, 1.9), Paint("#8a6a5a"));
+    ps << P(rod({0, 0, 1}, {0, 0, 26}, 0.6), Paint("#8a4a2a"));
+    ps << P(ball(0, 0, 26.6, 1.1, 1.1, 0.7), Paint("#5a3020"));
+    ps << P(Shape{V3{-1, 0.6, 13.5}, V3{2.5, 13, 24.5}, [](double x, double y, double z) {
+                if (y < 0.6 || y > 13) return false;
+                const double off = y < 6.5 ? 0.0 : 1.2, lift = y < 6.5 ? 0.0 : -0.8;   // the fold
+                return std::abs(x - off) <= 0.6 && z >= 15 + lift && z <= 24 + lift;
+            }},
+            TEAM);
+    return sculpt(ps);
+}
+
+// A player's banner on the income track along the bottom of the map: a Roman vexillum,
+// a square cloth hung from a crossbar, with a gold fringe, on a round team-coloured base.
+// Cloth and base are lit (unshaded) and edged with a pixel-white border so they stand
+// out against the coins.
+VoxelModel incomeMarker()
+{
+    const Paint white("#ffffff");
+    const double cx = 1.6;   // the cloth hangs just in front of the pole
+    Parts ps;
+    ps << P(cone(0, 0, 0, 2, 7.6, 7.2), white, true);                                              // white rim
+    ps << P(cone(0, 0, 0, 2.6, 6.2, 5.8), TEAM, true);                                             // base
+    ps << P(rod({0, 0, 2}, {0, 0, 37}, 0.9), WOOD_D);                                              // pole
+    ps << P(ball(0, 0, 38, 1.8), GOLD, true);                                                      // finial
+    ps << P(rod({0, -9, 34}, {0, 9, 34}, 0.7), WOOD_D);                                            // crossbar
+    ps << P(ball(0, -9.4, 34, 1.1), GOLD, true) << P(ball(0, 9.4, 34, 1.1), GOLD, true);           // its knobs
+    ps << P(box(cx - 0.6, cx + 0.6, -8, 8, 15, 33), white, true);                                  // white border
+    ps << P(box(cx - 0.9, cx + 0.9, -7, 7, 16, 32), TEAM, true);                                   // cloth
+    ps << P(Shape{V3{cx - 0.6, -8, 12}, V3{cx + 0.6, 8, 15}, [](double, double y, double z) {      // fringe
+                const int k = static_cast<int>(std::lround(y));
+                if (k % 2 != 0) return false;
+                return z >= (((k % 4) + 4) % 4 == 0 ? 12.5 : 13.5);   // tassels of two lengths
+            }},
+            GOLD, true);
+    return sculpt(ps);
+}
+
+// The game's emblem: the emperor's bust, fair-haired and laurel-crowned, inside a wreath
+// of two leafy branches rising from a knot of red berries, open at the top.
+VoxelModel emblem()
+{
+    Parts ps;
+    ps << P(ball(0, 0, 3.5, 4.0, 8.0, 5.5), TOGA) << CUT(box(-9, 9, -9, 9, -4, 0));                  // shoulders
+    ps << P(ball(3.2, -5.2, 7, 1.2, 1.4, 1.4), GOLD, true);                                        // brooch
+    ps << P(box(2, 4, -6.5, -4, 3, 6), TEAM);                                                      // a fold of cloak
+    ps << P(rod({0, 0, 6}, {0.3, 0, 10}, 2.1), SKIN);                                              // neck
+    ps << P(ball(-0.6, 0, 15.6, 4.7, 4.6, 4.2), HAIR);
+    ps << P(ball(0.5, 0, 14, 4.4, 4.2, 4.8), [](double x, double y, double z) {                     // face, framed by hair
+        return z > 16.5 || (std::abs(y) > 3 && z > 12) || (x < 1 && z > 11) ? HAIR : SKIN;
+    });
+    ps << sym(P(box(4, 4, 2, 2, 15, 15), EYE));
+    ps << sym(P(box(4, 4, 1, 2, 16, 16), Paint("#a07040")));                                       // brows
+    ps << P(box(5, 5, 0, 0, 13, 14), SKIN);                                                        // nose
+    ps << P(box(4, 4, -1, 1, 12, 12), SKIN_D);                                                     // mouth
+    for (int i = 0; i < 13; ++i) {                                                                 // gold laurel crown
+        const double a = 0.55 + i / 12.0 * (TAU - 1.1);
+        ps << P(ball(-0.5 + std::cos(a) * 4.5, std::sin(a) * 4.4, 17.4, 0.9), GOLD, i % 2 == 1);
+    }
+
+    Parts wreath;
+    const double R = 11.5;
+    for (int side : {1, -1}) {
+        for (int i = 0; i < 16; ++i) {
+            const double phi = 0.25 + i / 15.0 * 2.35;
+            const double y = side * std::sin(phi) * R, z = -std::cos(phi) * R;
+            const double ny = side * std::sin(phi), nz = -std::cos(phi);
+            for (double off : {-1.5, 1.5}) {                                                       // a leaf either side of the stem
+                const double o = off + (i % 2 ? 0.4 : -0.4);
+                wreath << P(ball(0, y + ny * o, z + nz * o, 0.9, 1.3, 1.3), pick(LEAVES));
+            }
+            wreath << P(ball(0.3, y, z, 0.8), Paint("#2e6a22"));                                   // stem
+            if (i % 4 == 2) wreath << P(ball(0.8, y - ny * 2.3, z - nz * 2.3, 0.6), BERRY, true);
+        }
+    }
+    wreath << P(ball(0.5, 0, -R - 0.5, 1.2), BERRY, true) << sym(P(ball(0.5, 1.6, -R, 0.8), BERRY, true));
+    QMatrix4x4 place;
+    place.translate(-1, 0, 12.5);
+    ps << transformed(wreath, place);
+    return sculpt(ps);
+}
+
 } // namespace
 
 VoxelModel VoxelPieces::build(VoxelPieceKind kind)
@@ -684,6 +1009,15 @@ VoxelModel VoxelPieces::build(VoxelPieceKind kind)
         case VoxelPieceKind::City:        return city();
         case VoxelPieceKind::WalledCity:  return walledCity();
         case VoxelPieceKind::BurningCity: return burningCity();
+        case VoxelPieceKind::Emblem:      return emblem();
+        case VoxelPieceKind::Charge:      return charge();
+        case VoxelPieceKind::Victory:     return victory();
+        case VoxelPieceKind::Fallen:      return fallen();
+        case VoxelPieceKind::Retreat:     return retreat();
+        case VoxelPieceKind::Captive:     return captive();
+        case VoxelPieceKind::WallWorks:   return wallWorks();
+        case VoxelPieceKind::Flag:        return flag();
+        case VoxelPieceKind::IncomeMarker: return incomeMarker();
         case VoxelPieceKind::Count:       break;
     }
     return VoxelModel();
@@ -741,6 +1075,23 @@ QVector<QMatrix4x4> VoxelPieces::restPose(const VoxelModel &model)
     return bones;
 }
 
+float VoxelPieces::iconElevationDegrees(VoxelPieceKind kind)
+{
+    // The dialog scenes are seen nearly front-on, like the pixel art they replace; the
+    // fallen soldier from higher, so he reads lying on the grass.
+    switch (kind) {
+        case VoxelPieceKind::Emblem:    return 6.0f;
+        case VoxelPieceKind::Charge:    return 14.0f;
+        case VoxelPieceKind::Victory:   return 14.0f;
+        case VoxelPieceKind::Fallen:    return 38.0f;
+        case VoxelPieceKind::Retreat:   return 12.0f;
+        case VoxelPieceKind::Captive:   return 8.0f;
+        case VoxelPieceKind::WallWorks: return 16.0f;
+        case VoxelPieceKind::Flag:      return 12.0f;
+        default:                        return ELEVATION_DEGREES;
+    }
+}
+
 float VoxelPieces::yawDegrees(VoxelPieceKind kind)
 {
     switch (kind) {
@@ -753,6 +1104,15 @@ float VoxelPieces::yawDegrees(VoxelPieceKind kind)
         case VoxelPieceKind::City:
         case VoxelPieceKind::WalledCity:
         case VoxelPieceKind::BurningCity: return 20.0f;
+        case VoxelPieceKind::Emblem:      return 0.0f;    // the bust looks straight out
+        case VoxelPieceKind::Charge:      return 12.0f;
+        case VoxelPieceKind::Victory:     return 18.0f;
+        case VoxelPieceKind::Fallen:      return 297.0f;  // head to the upper right, feet to the left
+        case VoxelPieceKind::Retreat:     return 290.0f;  // running off to the left
+        case VoxelPieceKind::Captive:     return 0.0f;
+        case VoxelPieceKind::WallWorks:   return 8.0f;
+        case VoxelPieceKind::Flag:        return 22.0f;   // the cloth flies out to the right
+        case VoxelPieceKind::IncomeMarker: return 22.0f;  // the banner flies out to the right
         case VoxelPieceKind::Count:       break;
     }
     return 30.0f;
@@ -769,5 +1129,20 @@ QColor VoxelPieces::teamColor(QChar playerId)
         case 'E': return QColor(0x45, 0x45, 0x4c);  // black (lifted so shading shows)
         case 'F': return QColor(0xd8, 0x70, 0x1e);  // orange
         default:  return QColor(0xa8, 0x24, 0x24);  // neutral: the original imperial red
+    }
+}
+
+QColor VoxelPieces::vividTeamColor(QChar playerId)
+{
+    // Deep, fully saturated versions of teamColor's hues: they hold their own against
+    // the copper and silver coins of the income track.
+    switch (playerId.toLatin1()) {
+        case 'A': return QColor(0xd0, 0x00, 0x00);  // red
+        case 'B': return QColor(0x00, 0x9a, 0x1a);  // green
+        case 'C': return QColor(0x00, 0x30, 0xe0);  // blue
+        case 'D': return QColor(0xff, 0xc4, 0x00);  // yellow
+        case 'E': return QColor(0x10, 0x10, 0x14);  // black
+        case 'F': return QColor(0xff, 0x5a, 0x00);  // orange
+        default:  return QColor(0xb0, 0x00, 0x00);  // neutral: imperial red
     }
 }

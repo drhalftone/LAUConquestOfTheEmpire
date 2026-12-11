@@ -11,6 +11,7 @@
         <file>shaders/voxel.frag</file>
         <file>shaders/voxelshadow.vert</file>
         <file>shaders/voxelshadow.frag</file>
+        <file>shaders/voxeldebris.vert</file>
     </qresource>
     <qresource>
         <file>images/coeIcon.png</file>
@@ -74,6 +75,8 @@
         <file>images/Map.jpg</file>
         <file>images/territories_index.png</file>
         <file>images/territories.csv</file>
+        <file>images/city_anchors.csv</file>
+        <file>images/income_track.csv</file>
         <file>images/beach_positions.csv</file>
         <file>images/click.wav</file>
     </qresource>

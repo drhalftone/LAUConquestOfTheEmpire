@@ -25,6 +25,8 @@ SOURCES += \
     voxelpieces.cpp \
     voxelicons.cpp \
     voxelpiecerenderer.cpp \
+    voxeldebris.cpp \
+    voxelroads.cpp \
     moveenumeratorwidget.cpp \
     ai/combatsimulator.cpp \
     ai/aidecisionmaker.cpp \
@@ -49,6 +51,8 @@ HEADERS += \
     voxelpieces.h \
     voxelicons.h \
     voxelpiecerenderer.h \
+    voxeldebris.h \
+    voxelroads.h \
     moveenumeratorwidget.h \
     ai/combatsimulator.h \
     ai/aidecisionmaker.h \

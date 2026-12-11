@@ -1,6 +1,7 @@
 #include "voxelicons.h"
 
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHash>
 #include <QVector3D>
 #include <QtMath>
@@ -52,7 +53,7 @@ QImage renderPiece(VoxelPieceKind kind, const QColor &team, int size)
 
     const float yaw = qDegreesToRadians(VoxelPieces::yawDegrees(kind));
     const float sa = std::sin(yaw), ca = std::cos(yaw);
-    const float elev = qDegreesToRadians(VoxelPieces::ELEVATION_DEGREES);
+    const float elev = qDegreesToRadians(VoxelPieces::iconElevationDegrees(kind));
     const float cosE = std::cos(elev), sinE = std::sin(elev);
 
     // Model axes (x forward, y the figure's left, z up) onto map axes, as the map renderer.
@@ -228,8 +229,21 @@ bool VoxelIcons::kindForPath(const QString &resourcePath, VoxelPieceKind *kind)
         {QStringLiteral("newCityIcon"), VoxelPieceKind::City},
         {QStringLiteral("cityIcon"), VoxelPieceKind::City},
         {QStringLiteral("walledCityIcon"), VoxelPieceKind::WalledCity},
-        {QStringLiteral("wallIcon"), VoxelPieceKind::WalledCity},
+        {QStringLiteral("wallIcon"), VoxelPieceKind::WallWorks},
         {QStringLiteral("fireCityIcon"), VoxelPieceKind::BurningCity},
+        // Dialog scenes
+        {QStringLiteral("coeIcon"), VoxelPieceKind::Emblem},
+        {QStringLiteral("combatIcon"), VoxelPieceKind::Charge},
+        {QStringLiteral("victoryIcon"), VoxelPieceKind::Victory},
+        {QStringLiteral("deadIcon"), VoxelPieceKind::Fallen},
+        {QStringLiteral("retreatIcon"), VoxelPieceKind::Retreat},
+        {QStringLiteral("captureIcon"), VoxelPieceKind::Captive},
+        {QStringLiteral("redFlag"), VoxelPieceKind::Flag},
+        {QStringLiteral("greenFlag"), VoxelPieceKind::Flag},
+        {QStringLiteral("blueFlag"), VoxelPieceKind::Flag},
+        {QStringLiteral("yellowFlag"), VoxelPieceKind::Flag},
+        {QStringLiteral("blackFlag"), VoxelPieceKind::Flag},
+        {QStringLiteral("orangeFlag"), VoxelPieceKind::Flag},
     };
     auto it = kinds.constFind(base);
     if (it == kinds.constEnd()) return false;
@@ -237,16 +251,53 @@ bool VoxelIcons::kindForPath(const QString &resourcePath, VoxelPieceKind *kind)
     return true;
 }
 
+namespace {
+
+// "redFlag.png" -> 'A', and so on: the same player colors as Player::getColorForPlayer.
+QChar playerForFlagPath(const QString &resourcePath)
+{
+    const QString base = QFileInfo(resourcePath).completeBaseName();
+    static const QHash<QString, QChar> players = {
+        {QStringLiteral("redFlag"), QChar('A')},    {QStringLiteral("greenFlag"), QChar('B')},
+        {QStringLiteral("blueFlag"), QChar('C')},   {QStringLiteral("yellowFlag"), QChar('D')},
+        {QStringLiteral("blackFlag"), QChar('E')},  {QStringLiteral("orangeFlag"), QChar('F')},
+    };
+    return players.value(base);
+}
+
+QChar effectivePlayer(VoxelPieceKind kind, const QString &resourcePath, QChar playerId)
+{
+    if (kind == VoxelPieceKind::Flag && playerId.isNull()) return playerForFlagPath(resourcePath);
+    return playerId;
+}
+
+} // namespace
+
 QPixmap VoxelIcons::pixmap(const QString &resourcePath, QChar playerId, int size)
 {
     VoxelPieceKind kind;
-    if (kindForPath(resourcePath, &kind)) return pixmap(kind, playerId, size);
+    if (kindForPath(resourcePath, &kind)) return pixmap(kind, effectivePlayer(kind, resourcePath, playerId), size);
     return QPixmap(resourcePath);
 }
 
 QIcon VoxelIcons::icon(const QString &resourcePath, QChar playerId)
 {
     VoxelPieceKind kind;
-    if (kindForPath(resourcePath, &kind)) return icon(kind, playerId);
+    if (kindForPath(resourcePath, &kind)) return icon(kind, effectivePlayer(kind, resourcePath, playerId));
     return QIcon(resourcePath);
+}
+
+QPixmap VoxelIcons::dialogPixmap(const QString &resourcePath, int logicalSize)
+{
+    const qreal dpr = qGuiApp ? qGuiApp->devicePixelRatio() : 1.0;
+    const int pixels = qMax(8, qRound(logicalSize * dpr));
+    VoxelPieceKind kind;
+    QPixmap pm;
+    if (kindForPath(resourcePath, &kind)) {
+        pm = pixmap(kind, effectivePlayer(kind, resourcePath, QChar()), pixels);
+    } else {
+        pm = QPixmap(resourcePath).scaled(pixels, pixels, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    pm.setDevicePixelRatio(dpr);
+    return pm;
 }

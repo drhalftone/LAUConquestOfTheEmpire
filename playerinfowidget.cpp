@@ -96,12 +96,12 @@ void PlayerInfoWidget::addPlayer(Player *player)
     QString tabLabel = QString("Player %1").arg(player->getId());
     QIcon flagIcon;
     switch (player->getId().toLatin1()) {
-        case 'A': flagIcon = QIcon(":/images/redFlag.png"); break;
-        case 'B': flagIcon = QIcon(":/images/greenFlag.png"); break;
-        case 'C': flagIcon = QIcon(":/images/blueFlag.png"); break;
-        case 'D': flagIcon = QIcon(":/images/yellowFlag.png"); break;
-        case 'E': flagIcon = QIcon(":/images/blackFlag.png"); break;
-        case 'F': flagIcon = QIcon(":/images/orangeFlag.png"); break;
+        case 'A': flagIcon = VoxelIcons::icon(":/images/redFlag.png"); break;
+        case 'B': flagIcon = VoxelIcons::icon(":/images/greenFlag.png"); break;
+        case 'C': flagIcon = VoxelIcons::icon(":/images/blueFlag.png"); break;
+        case 'D': flagIcon = VoxelIcons::icon(":/images/yellowFlag.png"); break;
+        case 'E': flagIcon = VoxelIcons::icon(":/images/blackFlag.png"); break;
+        case 'F': flagIcon = VoxelIcons::icon(":/images/orangeFlag.png"); break;
     }
     m_tabWidget->addTab(playerTab, flagIcon, tabLabel);
 }
@@ -675,12 +675,12 @@ void PlayerInfoWidget::updatePlayerInfo(Player *player)
         QString tabLabel = QString("Player %1").arg(player->getId());
         QIcon flagIcon;
         switch (player->getId().toLatin1()) {
-            case 'A': flagIcon = QIcon(":/images/redFlag.png"); break;
-            case 'B': flagIcon = QIcon(":/images/greenFlag.png"); break;
-            case 'C': flagIcon = QIcon(":/images/blueFlag.png"); break;
-            case 'D': flagIcon = QIcon(":/images/yellowFlag.png"); break;
-            case 'E': flagIcon = QIcon(":/images/blackFlag.png"); break;
-            case 'F': flagIcon = QIcon(":/images/orangeFlag.png"); break;
+            case 'A': flagIcon = VoxelIcons::icon(":/images/redFlag.png"); break;
+            case 'B': flagIcon = VoxelIcons::icon(":/images/greenFlag.png"); break;
+            case 'C': flagIcon = VoxelIcons::icon(":/images/blueFlag.png"); break;
+            case 'D': flagIcon = VoxelIcons::icon(":/images/yellowFlag.png"); break;
+            case 'E': flagIcon = VoxelIcons::icon(":/images/blackFlag.png"); break;
+            case 'F': flagIcon = VoxelIcons::icon(":/images/orangeFlag.png"); break;
         }
         m_tabWidget->insertTab(tabIndex, newTab, flagIcon, tabLabel);
 
@@ -744,7 +744,7 @@ void PlayerInfoWidget::showCaesarContextMenu(CaesarPiece *piece, const QPoint &p
         // Determine icon based on move type
         QIcon moveIcon;
         if (option.hasCombat) {
-            moveIcon = QIcon(":/images/combatIcon.png");
+            moveIcon = VoxelIcons::icon(":/images/combatIcon.png");
         } else if (option.hasCity) {
             moveIcon = VoxelIcons::icon(":/images/newCityIcon.png");
         } else if (option.owner != '\0' && !option.isSea) {
@@ -758,7 +758,7 @@ void PlayerInfoWidget::showCaesarContextMenu(CaesarPiece *piece, const QPoint &p
                 case 'F': flagPath = ":/images/orangeFlag.png"; break;
             }
             if (!flagPath.isEmpty()) {
-                moveIcon = QIcon(flagPath);
+                moveIcon = VoxelIcons::icon(flagPath);
             }
         }
 
@@ -856,7 +856,7 @@ void PlayerInfoWidget::showGeneralContextMenu(GeneralPiece *piece, const QPoint 
         // Determine icon based on move type
         QIcon moveIcon;
         if (option.hasCombat) {
-            moveIcon = QIcon(":/images/combatIcon.png");
+            moveIcon = VoxelIcons::icon(":/images/combatIcon.png");
         } else if (option.hasCity) {
             moveIcon = VoxelIcons::icon(":/images/newCityIcon.png");
         } else if (option.owner != '\0' && !option.isSea) {
@@ -870,7 +870,7 @@ void PlayerInfoWidget::showGeneralContextMenu(GeneralPiece *piece, const QPoint 
                 case 'F': flagPath = ":/images/orangeFlag.png"; break;
             }
             if (!flagPath.isEmpty()) {
-                moveIcon = QIcon(flagPath);
+                moveIcon = VoxelIcons::icon(flagPath);
             }
         }
 
@@ -1256,7 +1256,7 @@ void PlayerInfoWidget::handleTerritoryRightClick(const QString &territoryName, c
             if (hasGalleyToBoard) {
                 moveIcon = VoxelIcons::icon(":/images/galleyIcon.png");
             } else if (hasCombat) {
-                moveIcon = QIcon(":/images/combatIcon.png");
+                moveIcon = VoxelIcons::icon(":/images/combatIcon.png");
             } else if (hasCity) {
                 moveIcon = VoxelIcons::icon(":/images/newCityIcon.png");
             } else if (owner != '\0') {
@@ -1271,7 +1271,7 @@ void PlayerInfoWidget::handleTerritoryRightClick(const QString &territoryName, c
                     case 'F': flagPath = ":/images/orangeFlag.png"; break;
                 }
                 if (!flagPath.isEmpty()) {
-                    moveIcon = QIcon(flagPath);
+                    moveIcon = VoxelIcons::icon(flagPath);
                 }
             }
 
@@ -1525,7 +1525,7 @@ void OLD_UNUSED_GRID_CODE() {
                 }
             }
             if (roadHasCombat) {
-                roadIcon = QIcon(":/images/combatIcon.png");
+                roadIcon = VoxelIcons::icon(":/images/combatIcon.png");
             } else if (roadHasCity) {
                 roadIcon = VoxelIcons::icon(":/images/newCityIcon.png");
             } else if (roadOwner != '\0') {
@@ -1539,7 +1539,7 @@ void OLD_UNUSED_GRID_CODE() {
                     case 'F': flagPath = ":/images/orangeFlag.png"; break;
                 }
                 if (!flagPath.isEmpty()) {
-                    roadIcon = QIcon(flagPath);
+                    roadIcon = VoxelIcons::icon(flagPath);
                 }
             }
 
@@ -1593,7 +1593,7 @@ void OLD_UNUSED_GRID_CODE() {
         }
     }
     if (downHasCombat) {
-        downIcon = QIcon(":/images/combatIcon.png");
+        downIcon = VoxelIcons::icon(":/images/combatIcon.png");
     } else if (downHasCity) {
         downIcon = VoxelIcons::icon(":/images/newCityIcon.png");
     } else if (downOwner != '\0') {
@@ -1607,7 +1607,7 @@ void OLD_UNUSED_GRID_CODE() {
             case 'F': flagPath = ":/images/orangeFlag.png"; break;
         }
         if (!flagPath.isEmpty()) {
-            downIcon = QIcon(flagPath);
+            downIcon = VoxelIcons::icon(flagPath);
         } else {
             downIcon = style()->standardIcon(QStyle::SP_ArrowDown);
         }
@@ -1693,7 +1693,7 @@ void OLD_UNUSED_GRID_CODE() {
         }
     }
     if (leftHasCombat) {
-        leftIcon = QIcon(":/images/combatIcon.png");
+        leftIcon = VoxelIcons::icon(":/images/combatIcon.png");
     } else if (leftHasCity) {
         leftIcon = VoxelIcons::icon(":/images/newCityIcon.png");
     } else if (leftOwner != '\0') {
@@ -1707,7 +1707,7 @@ void OLD_UNUSED_GRID_CODE() {
             case 'F': flagPath = ":/images/orangeFlag.png"; break;
         }
         if (!flagPath.isEmpty()) {
-            leftIcon = QIcon(flagPath);
+            leftIcon = VoxelIcons::icon(flagPath);
         } else {
             leftIcon = style()->standardIcon(QStyle::SP_ArrowBack);
         }
@@ -1793,7 +1793,7 @@ void OLD_UNUSED_GRID_CODE() {
         }
     }
     if (rightHasCombat) {
-        rightIcon = QIcon(":/images/combatIcon.png");
+        rightIcon = VoxelIcons::icon(":/images/combatIcon.png");
     } else if (rightHasCity) {
         rightIcon = VoxelIcons::icon(":/images/newCityIcon.png");
     } else if (rightOwner != '\0') {
@@ -1807,7 +1807,7 @@ void OLD_UNUSED_GRID_CODE() {
             case 'F': flagPath = ":/images/orangeFlag.png"; break;
         }
         if (!flagPath.isEmpty()) {
-            rightIcon = QIcon(flagPath);
+            rightIcon = VoxelIcons::icon(flagPath);
         } else {
             rightIcon = style()->standardIcon(QStyle::SP_ArrowForward);
         }
@@ -2319,7 +2319,7 @@ void PlayerInfoWidget::moveLeaderToTerritory(GamePiece *leader, const QString &d
                             "Please select at least one troop or cancel the move.")
                     .arg(leaderName)
                     .arg(enemyDescription));
-                msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
                 msgBox.exec();
                 // Loop will continue - show dialog again
                 continue;
@@ -2342,7 +2342,7 @@ void PlayerInfoWidget::moveLeaderToTerritory(GamePiece *leader, const QString &d
                             "Please select at least one troop or cancel the move.")
                     .arg(leaderName)
                     .arg(destTerritory));
-                msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
                 msgBox.exec();
                 // Loop will continue - show dialog again
                 continue;
@@ -2372,7 +2372,7 @@ void PlayerInfoWidget::moveLeaderToTerritory(GamePiece *leader, const QString &d
                 msgBox.setText(QString("The following troops have no moves remaining and cannot move:\n\n%1\n\n"
                             "Please deselect these troops or try again.")
                     .arg(troopNames.join("\n")));
-                msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
                 msgBox.exec();
                 // Loop will continue - show dialog again
             } else {
@@ -2466,7 +2466,7 @@ void PlayerInfoWidget::moveLeaderToTerritory(GamePiece *leader, const QString &d
                         "Leaders must have at least one troop in their legion to enter combat.")
                 .arg(leaderName)
                 .arg(enemyDescription));
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
             return;
         }
@@ -2483,7 +2483,7 @@ void PlayerInfoWidget::moveLeaderToTerritory(GamePiece *leader, const QString &d
                             "in their legion to capture territory.")
                     .arg(leaderName)
                     .arg(destinationTerritory));
-                msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
                 msgBox.exec();
             } else {
                 qDebug() << "AI Auto-Mode:" << leaderName << "cannot capture" << destinationTerritory << "without troops - move cancelled";
@@ -2541,7 +2541,7 @@ void PlayerInfoWidget::boardGalley(GamePiece *leader, const QString &seaTerritor
         msgBox.setWindowTitle("Cannot Board");
         msgBox.setText("Leaders cannot move before embarking on a galley.\n"
                        "This leader has already moved this turn.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -2564,7 +2564,7 @@ void PlayerInfoWidget::boardGalley(GamePiece *leader, const QString &seaTerritor
         msgBox.setWindowTitle("Cannot Board");
         msgBox.setText("No available galley at this sea zone.\n\n"
                        "A galley must have moves remaining and not have already transported a legion this turn.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -2660,7 +2660,7 @@ void PlayerInfoWidget::boardGalley(GamePiece *leader, const QString &seaTerritor
                     msgBox.setWindowTitle("Cannot Board");
                     msgBox.setText("Troops cannot move before embarking on a galley.\n"
                                    "Please deselect troops that have already moved this turn.");
-                    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
                     msgBox.exec();
                     return;
                 }
@@ -2720,7 +2720,7 @@ void PlayerInfoWidget::boardGalleySpecific(GamePiece *leader, const QString &sea
         msgBox.setWindowTitle("Cannot Board");
         msgBox.setText("Leaders cannot move before embarking on a galley.\n"
                        "This leader has already moved this turn.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -2732,7 +2732,7 @@ void PlayerInfoWidget::boardGalleySpecific(GamePiece *leader, const QString &sea
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Cannot Board");
         msgBox.setText("This galley is no longer available for boarding.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -2793,7 +2793,7 @@ void PlayerInfoWidget::boardGalleySpecific(GamePiece *leader, const QString &sea
                     msgBox.setWindowTitle("Cannot Board");
                     msgBox.setText("Troops cannot move before embarking on a galley.\n"
                                    "Please deselect troops that have already moved this turn.");
-                    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
                     msgBox.exec();
                     return;
                 }
@@ -2867,7 +2867,7 @@ void PlayerInfoWidget::boardGalleyFromBeach(GamePiece *leader, GalleyPiece *gall
         msgBox.setWindowTitle("Cannot Board");
         msgBox.setText("Leaders cannot move before embarking on a galley.\n"
                        "This leader has already moved this turn.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -2877,7 +2877,7 @@ void PlayerInfoWidget::boardGalleyFromBeach(GamePiece *leader, GalleyPiece *gall
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Cannot Board");
         msgBox.setText("This galley is no longer available for boarding.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -2886,7 +2886,7 @@ void PlayerInfoWidget::boardGalleyFromBeach(GamePiece *leader, GalleyPiece *gall
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Cannot Board");
         msgBox.setText("The galley must be beached in the same territory as the leader.");
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
         return;
     }
@@ -2998,7 +2998,7 @@ void PlayerInfoWidget::boardGalleyFromBeach(GamePiece *leader, GalleyPiece *gall
                     msgBox.setWindowTitle("Cannot Board");
                     msgBox.setText("Troops cannot move before embarking on a galley.\n"
                                    "Please deselect troops that have already moved this turn.");
-                    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
                     msgBox.exec();
                     return;
                 }
@@ -3323,7 +3323,7 @@ void PlayerInfoWidget::moveLeaderWithTroops(GamePiece *leader, int rowDelta, int
             msgBox.setWindowTitle("Cannot Enter Combat");
             msgBox.setText("Cannot enter combat without troops.\n\n"
                 "A General/Caesar cannot fight alone. Please select at least one troop to form a legion.");
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
             // Dialog stays open, loop continues
             continue;
@@ -3336,7 +3336,7 @@ void PlayerInfoWidget::moveLeaderWithTroops(GamePiece *leader, int rowDelta, int
             msgBox.setWindowTitle("Cannot Capture Territory");
             msgBox.setText("Cannot capture territory without troops.\n\n"
                 "A General/Caesar cannot claim new territory alone. Please select at least one troop to capture the territory.");
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
             // Dialog stays open, loop continues
             continue;
@@ -3371,7 +3371,7 @@ void PlayerInfoWidget::moveLeaderWithTroops(GamePiece *leader, int rowDelta, int
             QMessageBox msgBox(dialog);
             msgBox.setWindowTitle("Cannot Move");
             msgBox.setText(errorMsg);
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
             // Dialog stays open, loop continues
         } else {
@@ -3441,7 +3441,7 @@ void PlayerInfoWidget::moveLeaderWithTroops(GamePiece *leader, int rowDelta, int
             QMessageBox msgBox(this);
             msgBox.setWindowTitle("Enter Combat");
             msgBox.setText(warningMsg);
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
             if (msgBox.exec() != QMessageBox::Yes) {
                 delete dialog;
@@ -3639,7 +3639,7 @@ void PlayerInfoWidget::moveLeaderViaRoad(GamePiece *leader, const QString &desti
             msgBox.setWindowTitle("Cannot Enter Combat");
             msgBox.setText("Cannot enter combat without troops.\n\n"
                 "A General/Caesar cannot fight alone. Please select at least one troop to form a legion.");
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
             continue;
         }
@@ -3658,7 +3658,7 @@ void PlayerInfoWidget::moveLeaderViaRoad(GamePiece *leader, const QString &desti
             msgBox.setWindowTitle("Cannot Capture Territory");
             msgBox.setText("Cannot capture territory without troops.\n\n"
                 "A General/Caesar cannot claim new territory alone. Please select at least one troop to capture the territory.");
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
             continue;
         }
@@ -3689,7 +3689,7 @@ void PlayerInfoWidget::moveLeaderViaRoad(GamePiece *leader, const QString &desti
             QMessageBox msgBox(dialog);
             msgBox.setWindowTitle("Cannot Move");
             msgBox.setText(errorMsg);
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
         } else {
             validSelection = true;
@@ -3744,7 +3744,7 @@ void PlayerInfoWidget::moveLeaderViaRoad(GamePiece *leader, const QString &desti
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Enter Combat (Via Road)");
         msgBox.setText(warningMsg);
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
         if (msgBox.exec() != QMessageBox::Yes) {
             delete dialog;
@@ -4151,7 +4151,7 @@ void PlayerInfoWidget::onEndTurnClicked()
         QMessageBox combatMsgBox(this);
         combatMsgBox.setWindowTitle("Combat Detected");
         combatMsgBox.setText(combatList.join("\n"));
-        combatMsgBox.setIconPixmap(QPixmap(":/images/combatIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        combatMsgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/combatIcon.png"));
         combatMsgBox.setStandardButtons(QMessageBox::Ok);
 
         // Auto-dismiss for AI players
@@ -4647,6 +4647,13 @@ void PlayerInfoWidget::onEndTurnClicked()
 
             Position cityPosition = city->getPosition();
 
+#ifdef USE_OPENGL_MAP
+            // Show it blown up: the map zooms in and the city flies apart
+            if (m_mapWidget) {
+                m_mapWidget->demolishCity(city->getTerritoryName(), currentPlayer);
+            }
+#endif
+
             // Remove city and fortification from MapWidget grids
             if (m_mapWidget) {
                 m_mapWidget->removeCityAt(cityPosition.row, cityPosition.col);
@@ -5014,7 +5021,7 @@ void PlayerInfoWidget::showCapturedGeneralContextMenu(GeneralPiece *general, con
                         .arg(general->getPlayer())
                         .arg(general->getNumber())
                         .arg(currentPlayer->getId()));
-                    sellerMsg.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    sellerMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
                     sellerMsg.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
                     QMessageBox::StandardButton sellerResponse = (QMessageBox::StandardButton)sellerMsg.exec();
 
@@ -5048,7 +5055,7 @@ void PlayerInfoWidget::showCapturedGeneralContextMenu(GeneralPiece *general, con
                             .arg(general->getNumber())
                             .arg(player->getId())
                             .arg(ransomAmount));
-                        ransomMsg.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                        ransomMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
                         ransomMsg.setStandardButtons(QMessageBox::Ok);
                         ransomMsg.exec();
                     } else {
@@ -5069,7 +5076,7 @@ void PlayerInfoWidget::showCapturedGeneralContextMenu(GeneralPiece *general, con
                             .arg(player->getId())
                             .arg(ransomAmount)
                             .arg(player->getId()));
-                        soldMsg.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                        soldMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
                         soldMsg.setStandardButtons(QMessageBox::Ok);
                         soldMsg.exec();
                     }
@@ -5179,7 +5186,7 @@ void PlayerInfoWidget::showCapturedGeneralContextMenu(GeneralPiece *general, con
                 .arg(ransomAmount)
                 .arg(general->getNumber())
                 .arg(heldBy));
-            holderMsg.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            holderMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
             holderMsg.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
             QMessageBox::StandardButton holderResponse = (QMessageBox::StandardButton)holderMsg.exec();
 
@@ -5210,7 +5217,7 @@ void PlayerInfoWidget::showCapturedGeneralContextMenu(GeneralPiece *general, con
                 .arg(general->getPlayer())
                 .arg(general->getNumber())
                 .arg(ransomAmount));
-            returnMsg.setIconPixmap(QPixmap(":/images/captureIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            returnMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
             returnMsg.setStandardButtons(QMessageBox::Ok);
             returnMsg.exec();
 

@@ -2,11 +2,15 @@
 #define VOXELPIECERENDERER_H
 
 #include <QOpenGLFunctions>
+#include <QOpenGLExtraFunctions>
 #include <QOpenGLShaderProgram>
+#include <QQuaternion>
+#include <QVector3D>
 #include <QOpenGLBuffer>
 #include <QOpenGLVertexArrayObject>
 #include <QMatrix4x4>
 #include <QVector>
+#include <limits>
 #include <QColor>
 #include <QPointF>
 #include <QSize>
@@ -36,6 +40,29 @@ public:
         float sizePx;        // the icon size this piece replaces, in map pixels
         QColor teamColor;    // owner's color (tints every TEAM voxel)
         float brightness;    // 1 = full, < 1 dims pieces whose owner is not on turn
+        // Which way the piece faces, degrees: 0 faces south (toward the viewer), 90 east.
+        // NaN (the default) uses the kind's usual three-quarter turn.
+        float yawDegrees = std::numeric_limits<float>::quiet_NaN();
+        float lift = 0.0f;   // map pixels above the ground it stands on (e.g. a galley's deck)
+    };
+
+    // One loose cube (a piece's debris, or a paving stone), in map space: x east, y south
+    // (map pixels), z up (map pixels above the ground).
+    struct DebrisCube {
+        QVector3D pos;
+        QQuaternion rotation;
+        float size;          // cube edge, map pixels
+        QVector3D color;     // sRGB, team tint already applied
+        bool glow;           // unlit
+        float brightness;
+        QVector3D stretch = QVector3D(1, 1, 1);   // per-axis scale before rotation (slabs)
+    };
+
+    // A voxel of a placed piece, in the same map space as DebrisCube.
+    struct WorldVoxel {
+        QVector3D pos;
+        QVector3D color;     // sRGB, team tint applied
+        bool glow;
     };
 
     VoxelPieceRenderer() = default;
@@ -47,11 +74,26 @@ public:
 
     // mvp: the map's zoom/pan matrix (map NDC -> screen NDC). The caller must have a
     // depth buffer bound; this enables and disables GL_DEPTH_TEST itself.
-    void render(const QVector<Instance> &instances, const QMatrix4x4 &mvp, const QSize &mapSize);
+    // debris: loose cubes from destroyed pieces, drawn with the same view and depth.
+    void render(const QVector<Instance> &instances, const QVector<DebrisCube> &debris,
+                const QMatrix4x4 &mvp, const QSize &mapSize);
+
+    // The paving stones of every road (see VoxelRoads), kept on the GPU and drawn with
+    // the pieces until replaced. GL context must be current.
+    void setRoadStones(const QVector<DebrisCube> &stones);
+    bool hasRoadStones() const { return m_roadCount > 0; }
+
+    // The outer shell of a placed piece (every voxel with a visible face), posed exactly as
+    // render() draws it. voxelSize receives the edge of one voxel in map pixels.
+    // Needs initialize() to have run; GL context not needed.
+    QVector<WorldVoxel> worldVoxels(const Instance &inst, float *voxelSize = nullptr) const;
 
     // The voxel team color to use for a player id ('A'..'F'): richer than the flat
     // border colors so shading reads on cloth and shields.
     static QColor teamColorForPlayer(QChar playerId);
+
+    // Voxel units that span one icon size for a kind (its size on the map is sizePx / this).
+    static float unitsPerIcon(VoxelPieceKind kind);
 
 private:
     struct Mesh {
@@ -62,12 +104,29 @@ private:
         float unitsPerIcon = 24.0f;  // voxel units that span one icon size
         float yawDegrees = 30.0f;    // which way the piece faces on the map
         float shadowRadius = 8.0f;   // ground shadow radius, in voxel units
+        QVector<int> shell;          // voxels with at least one visible face
     };
 
     static constexpr int MAX_BONES = 8;
 
     void buildMesh(VoxelPieceKind kind, Mesh &mesh);
+    void buildDebrisBuffers();
+    void setupCubeBatch(QOpenGLVertexArrayObject &vao, QOpenGLBuffer &instanceVbo);
+    static void packCubes(const QVector<DebrisCube> &cubes, QVector<float> &out);
+    void renderDebris(const QVector<DebrisCube> &debris);
+    static constexpr int CUBE_FLOATS = 16;   // per-instance floats (see setupCubeBatch)
+    QOpenGLVertexArrayObject m_roadVao;
+    QOpenGLBuffer m_roadInstanceVbo{QOpenGLBuffer::VertexBuffer};
+    int m_roadCount = 0;
     bool buildShaders();
+    static QMatrix4x4 orientFor(const Mesh &mesh, float sizePx, float yawDegrees);
+
+    QOpenGLExtraFunctions *m_extra = nullptr;   // instancing (GL 3.3)
+    QOpenGLShaderProgram *m_debrisShader = nullptr;
+    QOpenGLVertexArrayObject m_debrisVao;
+    QOpenGLBuffer m_cubeVbo{QOpenGLBuffer::VertexBuffer};
+    QOpenGLBuffer m_debrisInstanceVbo{QOpenGLBuffer::VertexBuffer};
+    QVector<float> m_debrisScratch;
 
     bool m_ready = false;
     QOpenGLShaderProgram *m_voxelShader = nullptr;
