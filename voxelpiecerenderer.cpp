@@ -248,19 +248,20 @@ QVector<VoxelPieceRenderer::WorldVoxel> VoxelPieceRenderer::worldVoxels(const In
     const QMatrix4x4 orient = orientFor(mesh, inst.sizePx, inst.yawDegrees);
     const QVector3D team(inst.teamColor.redF(), inst.teamColor.greenF(), inst.teamColor.blueF());
     const float sinE = std::sin(qDegreesToRadians(VoxelPieces::ELEVATION_DEGREES));
+    const QVector<QMatrix4x4> bones = posedBones(mesh, inst);   // debris flies from the pose it died in
 
     result.reserve(mesh.shell.size());
     for (int index : mesh.shell) {
         const Voxel &v = model.voxels.at(index);
         const QVector3D pivot = model.pivots.value(v.bone);
-        const QMatrix4x4 bone = mesh.bones.value(v.bone);
+        const QMatrix4x4 bone = bones.value(v.bone);
         const QVector3D local = bone.map(QVector3D(v.x, v.y, v.z) - pivot);
         const QVector3D w = orient.map(local);
 
         WorldVoxel out;
         // Debris is drawn with ground y as is, the piece with y foreshortened about its
         // base (voxel.vert): foreshorten here so each cube starts exactly where its voxel was.
-        out.pos = QVector3D(inst.mapPos.x() + w.x(), inst.mapPos.y() + w.y() * sinE, w.z() + inst.lift);
+        out.pos = QVector3D(inst.mapPos.x() + w.x(), inst.mapPos.y() + w.y() * sinE, w.z() + inst.lift + inst.hop);
         out.color = QVector3D(v.r, v.g, v.b);
         if (v.team) out.color *= team;
         out.glow = v.glow;
@@ -317,6 +318,10 @@ void VoxelPieceRenderer::buildMesh(VoxelPieceKind kind, Mesh &mesh)
         qWarning() << "VoxelPieceRenderer: model has more bones than" << MAX_BONES;
         mesh.bones.resize(MAX_BONES);
     }
+    mesh.armL = model.boneNames.indexOf(QStringLiteral("armL"));
+    mesh.armR = model.boneNames.indexOf(QStringLiteral("armR"));
+    if (mesh.armL >= mesh.bones.size()) mesh.armL = -1;
+    if (mesh.armR >= mesh.bones.size()) mesh.armR = -1;
 
     mesh.vertexCount = data.size() / STRIDE;
 
@@ -424,10 +429,11 @@ void VoxelPieceRenderer::render(const QVector<Instance> &instances, const QVecto
 
         m_voxelShader->setUniformValue("orient", orient);
         m_voxelShader->setUniformValue("basePos", QVector2D(inst.mapPos));
-        m_voxelShader->setUniformValue("lift", inst.lift);
+        m_voxelShader->setUniformValue("lift", inst.lift + inst.hop);
         m_voxelShader->setUniformValue("teamColor", QVector3D(inst.teamColor.redF(), inst.teamColor.greenF(), inst.teamColor.blueF()));
         m_voxelShader->setUniformValue("brightness", inst.brightness);
-        m_voxelShader->setUniformValueArray("bones", mesh.bones.constData(), mesh.bones.size());
+        const QVector<QMatrix4x4> bones = posedBones(mesh, inst);
+        m_voxelShader->setUniformValueArray("bones", bones.constData(), bones.size());
 
         mesh.vao.bind();
         glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
@@ -468,4 +474,27 @@ void VoxelPieceRenderer::renderDebris(const QVector<DebrisCube> &debris)
     m_extra->glDrawArraysInstanced(GL_TRIANGLES, 0, 36, static_cast<GLsizei>(debris.size()));
     m_debrisInstanceVbo.release();
     m_debrisVao.release();
+}
+
+QVector<QMatrix4x4> VoxelPieceRenderer::posedBones(const Mesh &mesh, const Instance &inst)
+{
+    if (inst.brandish < 0.0f || (mesh.armL < 0 && mesh.armR < 0)) return mesh.bones;
+
+    // A soldier faces +x with his arms hanging from the shoulders (the bone pivots).
+    // Turning an arm about y (the shoulder line) by a negative angle swings it forward
+    // and up: past -90 the hand is above the shoulder.
+    const double t = inst.brandish;
+    const double TWO_PI = 6.283185307179586;
+    QVector<QMatrix4x4> bones = mesh.bones;
+    if (mesh.armR >= 0) {   // the sword hand, shaken overhead
+        const double pitch = -(120.0 + 35.0 * std::sin(TWO_PI * 2.6 * t));
+        const double sway = 18.0 * std::sin(TWO_PI * 1.3 * t + 0.7);
+        bones[mesh.armR].rotate(static_cast<float>(pitch), 0.0f, 1.0f, 0.0f);
+        bones[mesh.armR].rotate(static_cast<float>(sway), 1.0f, 0.0f, 0.0f);
+    }
+    if (mesh.armL >= 0) {   // the shield hand, thrust out in time with the sword
+        const double pitch = -(35.0 + 20.0 * std::sin(TWO_PI * 2.6 * t + 1.9));
+        bones[mesh.armL].rotate(static_cast<float>(pitch), 0.0f, 1.0f, 0.0f);
+    }
+    return bones;
 }

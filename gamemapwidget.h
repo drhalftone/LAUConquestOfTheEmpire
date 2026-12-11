@@ -340,6 +340,7 @@ private:
     };
     QHash<const Player*, QPointF> m_incomeShown;        // where each standard was last drawn
     QHash<const Player*, IncomeSlide> m_incomeSlides;
+    bool m_anyDisputed = false;   // some territory holds rival pieces, which jump (keeps m_moveTimer running)
 
     // Cities being blown up, in order; the first is under way.
     struct Demolition {

@@ -44,6 +44,10 @@ public:
         // NaN (the default) uses the kind's usual three-quarter turn.
         float yawDegrees = std::numeric_limits<float>::quiet_NaN();
         float lift = 0.0f;   // map pixels above the ground it stands on (e.g. a galley's deck)
+        float hop = 0.0f;    // map pixels it is jumping, above that; its shadow stays on the ground
+        // Seconds into waving its arms threateningly (sword overhead, shield thrust out);
+        // negative (the default) stands at rest. Soldiers only: others have no arms.
+        float brandish = -1.0f;
     };
 
     // One loose cube (a piece's debris, or a paving stone), in map space: x east, y south
@@ -101,6 +105,7 @@ private:
         QOpenGLBuffer vbo{QOpenGLBuffer::VertexBuffer};
         int vertexCount = 0;
         QVector<QMatrix4x4> bones;   // rest pose of each bone
+        int armL = -1, armR = -1;    // bone indices of the arms, if it has them
         float unitsPerIcon = 24.0f;  // voxel units that span one icon size
         float yawDegrees = 30.0f;    // which way the piece faces on the map
         float shadowRadius = 8.0f;   // ground shadow radius, in voxel units
@@ -108,6 +113,8 @@ private:
     };
 
     static constexpr int MAX_BONES = 8;
+    // The bones for an instance: the rest pose, with the arms swung when it brandishes.
+    static QVector<QMatrix4x4> posedBones(const Mesh &mesh, const Instance &inst);
 
     void buildMesh(VoxelPieceKind kind, Mesh &mesh);
     void buildDebrisBuffers();

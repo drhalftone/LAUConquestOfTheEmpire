@@ -52,6 +52,13 @@ static constexpr double INCOME_SLIDE_SPEED = 600.0;
 static constexpr double INCOME_SLIDE_MIN = 0.5;
 static constexpr double INCOME_SLIDE_MAX = 2.0;
 
+// Pieces in a disputed territory jump about (sizes are fractions of the piece's size).
+static constexpr double DISPUTE_HOP_PERIOD_MIN = 0.45;   // seconds a hop, per piece
+static constexpr double DISPUTE_HOP_PERIOD_MAX = 0.8;
+static constexpr double DISPUTE_HOP_HEIGHT = 0.2;   // typical; each hop 0.5x to 1.5x this
+static constexpr double DISPUTE_HOP_WANDER = 0.15;  // how far a hop lands from home
+static constexpr double DISPUTE_HOP_TWIST = 30.0;   // degrees a hop may turn either way
+
 // Helper function to load shader source from resource file
 static QString loadShaderSource(const QString &resourcePath)
 {
@@ -1663,7 +1670,7 @@ void GameMapWidget::updatePieceMoves(const QVector<PieceSpot> &spots)
     m_shownSize = shownSize;
     m_shownLift = shownLift;
 
-    if (m_moves.isEmpty() && m_galleySails.isEmpty() && m_incomeSlides.isEmpty()) m_moveTimer.stop();
+    if (m_moves.isEmpty() && m_galleySails.isEmpty() && m_incomeSlides.isEmpty() && !m_anyDisputed) m_moveTimer.stop();
     else if (!m_moveTimer.isActive()) m_moveTimer.start();
 }
 
@@ -2133,7 +2140,7 @@ void GameMapWidget::renderCityIcons()
     auto queueVoxel = [this, &stillDestroyed](VoxelPieceKind kind, const QPointF &pos, float size, Player *owner,
                                               const GamePiece *piece = nullptr,
                                               float yawDegrees = std::numeric_limits<float>::quiet_NaN(),
-                                              float lift = 0.0f) {
+                                              float lift = 0.0f, float hop = 0.0f, float brandish = -1.0f) {
         if (piece && m_destroyedPieces.contains(piece)) {
             stillDestroyed.insert(piece);
             return;
@@ -2146,6 +2153,8 @@ void GameMapWidget::renderCityIcons()
         inst.brightness = (owner && owner->isMyTurn()) ? 1.0f : 0.65f;
         inst.yawDegrees = yawDegrees;
         inst.lift = lift;
+        inst.hop = hop;
+        inst.brandish = brandish;
         m_voxelQueue.append(inst);
         if (piece) m_pieceInstances.insert(piece, inst);
     };
@@ -2607,8 +2616,10 @@ void GameMapWidget::renderCityIcons()
             float size;      // icon size, map pixels
             float facing;    // degrees, NaN = the usual turn
             float lift = 0.0f;   // map pixels above the ground (on a galley's deck)
+            bool disputed = false;   // its territory holds more than one player's pieces
         };
         QVector<UnitDraw> draws;
+        m_anyDisputed = false;
         for (auto it = unitsByTerritory.begin(); it != unitsByTerritory.end(); ++it) {
             const QString &territoryName = it.key();
             const QList<UnitInfo> &units = it.value();
@@ -2653,6 +2664,11 @@ void GameMapWidget::renderCityIcons()
                 arrangeBattle(territory, pieces, owners, positions, facing);
             }
 
+            // A territory held by more than one player is in dispute: its pieces jump.
+            bool disputed = false;
+            for (const UnitInfo &u : units) disputed = disputed || u.owner != units.first().owner;
+            m_anyDisputed = m_anyDisputed || disputed;
+
             for (int i = 0; i < units.size() && i < positions.size(); ++i) {
                 // Type-specific scaling: Caesar/General 20% smaller (0.8x), troops 20% larger (1.2x)
                 float typeScale = 1.0f;
@@ -2661,7 +2677,7 @@ void GameMapWidget::renderCityIcons()
                 } else if (units[i].unitType >= 2 && units[i].unitType <= 4) {
                     typeScale = 1.2f;
                 }
-                draws.push_back({units[i], territoryName, positions[i], scaledIconSize * typeScale, facing[i]});
+                draws.push_back({units[i], territoryName, positions[i], scaledIconSize * typeScale, facing[i], 0.0f, disputed});
             }
         }
 
@@ -2717,7 +2733,40 @@ void GameMapWidget::renderCityIcons()
                 float facingNow = d.facing;
                 float sizeNow = d.size;
                 float liftNow = d.lift;
-                movingPiece(unit.piece, &unitPos, &facingNow, &sizeNow, &liftNow);
+                const bool walking = movingPiece(unit.piece, &unitPos, &facingNow, &sizeNow, &liftNow);
+
+                // Pieces in a disputed territory jump about to draw the eye to it. Each has its
+                // own rhythm, every hop its own height, and each hop goes at an angle: off to a
+                // new spot near home, twisting as it goes. All of it hashed from the piece and
+                // the hop's number, so it is chaotic but steady from frame to frame.
+                float hop = 0.0f;
+                float twist = 0.0f;
+                float brandish = -1.0f;   // and they wave their arms at the enemy
+                if (d.disputed && !walking) {
+                    const quint64 seed = static_cast<quint64>(reinterpret_cast<quintptr>(unit.piece));
+                    auto rnd = [seed](qint64 n, quint64 k) {   // 0..1
+                        quint64 h = seed * 0x9E3779B97F4A7C15ull ^ static_cast<quint64>(n) * 0xBF58476D1CE4E5B9ull
+                                    ^ k * 0x94D049BB133111EBull;
+                        h ^= h >> 31; h *= 0xD6E8FEB86659FD93ull; h ^= h >> 32;
+                        return static_cast<double>(h & 0xFFFFFF) / 0x1000000;
+                    };
+                    const double period = DISPUTE_HOP_PERIOD_MIN + (DISPUTE_HOP_PERIOD_MAX - DISPUTE_HOP_PERIOD_MIN) * rnd(-1, 0);
+                    const double s = m_moveClock.elapsed() / 1000.0 / period + rnd(-1, 1);
+                    const qint64 n = static_cast<qint64>(std::floor(s));
+                    const double u = s - n;   // 0..1 through this hop
+                    const double height = DISPUTE_HOP_HEIGHT * sizeNow * (0.5 + rnd(n, 2));
+                    hop = static_cast<float>(height * 4.0 * u * (1.0 - u));   // up and down again
+                    auto landing = [&](qint64 k) {   // where hop k lands, about the piece's spot
+                        const double a = 2.0 * M_PI * rnd(k, 3);
+                        const double r = DISPUTE_HOP_WANDER * sizeNow * std::sqrt(rnd(k, 4));
+                        return QPointF(r * std::cos(a), r * std::sin(a));
+                    };
+                    const QPointF from = landing(n), to = landing(n + 1);
+                    unitPos += from + (to - from) * u;
+                    auto turn = [&](qint64 k) { return DISPUTE_HOP_TWIST * (2.0 * rnd(k, 5) - 1.0); };
+                    twist = static_cast<float>(turn(n) + (turn(n + 1) - turn(n)) * u);
+                    brandish = static_cast<float>(m_moveClock.elapsed() / 1000.0 + 10.0 * rnd(-1, 6));
+                }
 
                 // Get the player-colored texture for this unit
                 QOpenGLTexture *texture = m_unitIconTextures[unit.unitType][unit.playerIndex];
@@ -2730,14 +2779,18 @@ void GameMapWidget::renderCityIcons()
                         VoxelPieceKind::Caesar, VoxelPieceKind::Centurion, VoxelPieceKind::Legionary,
                         VoxelPieceKind::Eques, VoxelPieceKind::Onager,
                     };
+                    const VoxelPieceKind kind = unitKinds[qBound(0, unit.unitType, NUM_UNIT_TYPES - 1)];
+                    if (twist != 0.0f)   // a jumping piece twists about its facing
+                        facingNow = (std::isnan(facingNow) ? VoxelPieces::yawDegrees(kind) : facingNow) + twist;
                     // The icon is centred on the point; a figure stands on it, so move its feet
                     // down a little to keep the body where the icon was.
-                    queueVoxel(unitKinds[qBound(0, unit.unitType, NUM_UNIT_TYPES - 1)],
+                    queueVoxel(kind,
                                unitPos + QPointF(0.0, finalIconSize * 0.25f), finalIconSize, unit.owner, unit.piece,
-                               facingNow, liftNow);
+                               facingNow, liftNow, hop, brandish);
                     continue;
                 }
 
+                unitPos.ry() -= hop;   // flat icons jump straight up the screen
                 float halfIconW = finalIconSize / 2.0f;
                 float halfIconH = finalIconSize / 2.0f;
 
