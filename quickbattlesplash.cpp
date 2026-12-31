@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QFont>
 #include <QSettings>
+#include "voxelicons.h"
 
 QuickBattleSplash::QuickBattleSplash(QWidget *parent)
     : QDialog(parent)
@@ -46,7 +47,7 @@ void QuickBattleSplash::setupUI()
     // Title with icon
     QHBoxLayout *titleLayout = new QHBoxLayout();
     QLabel *iconLabel = new QLabel();
-    iconLabel->setPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    iconLabel->setPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
     titleLayout->addWidget(iconLabel);
 
     QLabel *titleLabel = new QLabel("Quick Battle");

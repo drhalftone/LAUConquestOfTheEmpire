@@ -19,6 +19,8 @@ DEFINES += USE_OPENGL_MAP
 # Common sources (always included)
 SOURCES += \
     main.cpp \
+    voxelpieces.cpp \
+    voxelicons.cpp \
     mapgraph.cpp \
     gamepiece.cpp \
     player.cpp \
@@ -36,6 +38,8 @@ SOURCES += \
 # Common headers (always included)
 HEADERS += \
     mapgraph.h \
+    voxelpieces.h \
+    voxelicons.h \
     gamepiece.h \
     player.h \
     building.h \
@@ -55,6 +59,9 @@ contains(DEFINES, USE_OPENGL_MAP) {
     message("Using OpenGL map widget")
     SOURCES += \
         gamemapwidget.cpp \
+        voxelpiecerenderer.cpp \
+        voxeldebris.cpp \
+        voxelroads.cpp \
         playerinfowidget.cpp \
         combatdialog.cpp \
         troopselectiondialog.cpp \
@@ -67,6 +74,9 @@ contains(DEFINES, USE_OPENGL_MAP) {
         AI/moveenumeratorwidget.cpp
     HEADERS += \
         gamemapwidget.h \
+        voxelpiecerenderer.h \
+        voxeldebris.h \
+        voxelroads.h \
         playerinfowidget.h \
         combatdialog.h \
         troopselectiondialog.h \

@@ -1,4 +1,6 @@
 #include "gamemapwidget.h"
+#include "voxelicons.h"
+#include "voxelroads.h"
 #include "player.h"
 #include "building.h"
 #include "gamepiece.h"
@@ -15,7 +17,9 @@
 #include <QtMath>
 #include <QVector2D>
 #include <QVector4D>
+#include <QLineF>
 #include <QFile>
+#include <algorithm>
 #include <QFileInfo>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -27,6 +31,33 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <random>
+#include <limits>
+
+// Cities are drawn this much bigger than other pieces in a territory of the same size,
+// so they stand out as the hubs the roads connect.
+static constexpr float CITY_SCALE = 1.6f;
+
+// Pieces aboard a galley: their voxels this fraction of the galley's, standing this many
+// galley voxels up (the top of its deck).
+static constexpr float DECK_PIECE_SCALE = 0.3f;
+static constexpr float DECK_HEIGHT = 6.5f;
+
+// Players' standards on the income track: their size (map pixels) and the gap between
+// standards sharing a coin. A coin is about 95 map pixels across.
+static constexpr float INCOME_FLAG_SIZE = 150.0f;
+static constexpr float INCOME_FLAG_GAP = 55.0f;
+// A standard slides to its new coin at this speed (map pixels a second), taking between
+// the min and max seconds.
+static constexpr double INCOME_SLIDE_SPEED = 600.0;
+static constexpr double INCOME_SLIDE_MIN = 0.5;
+static constexpr double INCOME_SLIDE_MAX = 2.0;
+
+// Pieces in a disputed territory jump about (sizes are fractions of the piece's size).
+static constexpr double DISPUTE_HOP_PERIOD_MIN = 0.45;   // seconds a hop, per piece
+static constexpr double DISPUTE_HOP_PERIOD_MAX = 0.8;
+static constexpr double DISPUTE_HOP_HEIGHT = 0.2;   // typical; each hop 0.5x to 1.5x this
+static constexpr double DISPUTE_HOP_WANDER = 0.15;  // how far a hop lands from home
+static constexpr double DISPUTE_HOP_TWIST = 30.0;   // degrees a hop may turn either way
 
 // Helper function to load shader source from resource file
 static QString loadShaderSource(const QString &resourcePath)
@@ -37,155 +68,6 @@ static QString loadShaderSource(const QString &resourcePath)
         return QString();
     }
     return QString::fromUtf8(file.readAll());
-}
-
-// Poisson disc sampling to distribute points within a territory
-// Uses index image to verify points are inside the territory
-// seed parameter ensures deterministic results for the same territory
-static QList<QPointF> poissonDiscSample(const QPointF &center, int numPoints, float minDistance,
-                                         uint seed, const QImage &indexImage, int territoryId,
-                                         const QPointF &cityPos = QPointF(), float cityExclusionRadius = 0.0f)
-{
-    QList<QPointF> points;
-    if (numPoints <= 0) return points;
-
-    // Check if index image is valid
-    bool hasValidImage = !indexImage.isNull() && indexImage.width() > 0 && indexImage.height() > 0;
-
-    // Check if we need to exclude city area
-    bool hasCity = !cityPos.isNull() && cityExclusionRadius > 0.0f;
-
-    // Helper lambda to check if a point is inside the territory
-    auto isInsideTerritory = [&](const QPointF &pt) -> bool {
-        if (!hasValidImage) return true;  // If no image, accept all points
-        int x = qBound(0, static_cast<int>(pt.x()), indexImage.width() - 1);
-        int y = qBound(0, static_cast<int>(pt.y()), indexImage.height() - 1);
-        return indexImage.pixelColor(x, y).red() == territoryId;
-    };
-
-    // Helper lambda to check if a point is too close to the city
-    auto isTooCloseToCity = [&](const QPointF &pt) -> bool {
-        if (!hasCity) return false;
-        float dist = qSqrt(qPow(pt.x() - cityPos.x(), 2) + qPow(pt.y() - cityPos.y(), 2));
-        return dist < cityExclusionRadius;
-    };
-
-    // First point at center (unless there's a city there)
-    if (numPoints == 1) {
-        if (!isTooCloseToCity(center)) {
-            points.append(center);
-        } else {
-            // Place next to city instead
-            points.append(QPointF(center.x() + cityExclusionRadius * 1.2f, center.y()));
-        }
-        return points;
-    }
-
-    // Use deterministic seed based on territory
-    std::mt19937 gen(seed);
-
-    // For small numbers of points, try circular arrangement first, validate against territory
-    if (numPoints <= 8) {
-        float angleStep = 2.0f * M_PI / numPoints;
-        // If there's a city, place units outside the exclusion zone, otherwise use tight circle
-        float radius = hasCity ? (cityExclusionRadius * 1.3f) : (minDistance * 0.6f);
-
-        for (int i = 0; i < numPoints; ++i) {
-            float angle = i * angleStep - M_PI / 2;
-            QPointF candidate(center.x() + radius * qCos(angle),
-                              center.y() + radius * qSin(angle));
-
-            // If outside territory or too close to city, try to find a valid point nearby
-            if (!isInsideTerritory(candidate) || isTooCloseToCity(candidate)) {
-                bool found = false;
-                std::uniform_real_distribution<float> offsetDist(-minDistance, minDistance);
-                for (int attempt = 0; attempt < 20 && !found; ++attempt) {
-                    QPointF adjusted(center.x() + offsetDist(gen), center.y() + offsetDist(gen));
-                    if (isInsideTerritory(adjusted) && !isTooCloseToCity(adjusted)) {
-                        // Check distance from existing points
-                        bool farEnough = true;
-                        for (const QPointF &existing : points) {
-                            float dist = qSqrt(qPow(adjusted.x() - existing.x(), 2) +
-                                               qPow(adjusted.y() - existing.y(), 2));
-                            if (dist < minDistance * 0.5f) {
-                                farEnough = false;
-                                break;
-                            }
-                        }
-                        if (farEnough) {
-                            candidate = adjusted;
-                            found = true;
-                        }
-                    }
-                }
-                if (!found) {
-                    // Fall back: if there's a city, offset from it, otherwise use center
-                    if (hasCity) {
-                        // Place at edge of city exclusion zone
-                        float angle = i * angleStep - M_PI / 2;
-                        candidate = QPointF(center.x() + cityExclusionRadius * 1.3f * qCos(angle),
-                                           center.y() + cityExclusionRadius * 1.3f * qSin(angle));
-                    } else {
-                        candidate = center;
-                    }
-                }
-            }
-            points.append(candidate);
-        }
-        return points;
-    }
-
-    // For larger numbers, use Poisson disc sampling with territory validation
-    QList<QPointF> activeList;
-    const int k = 50;  // Number of candidates to try before giving up
-
-    // Start with center point
-    points.append(center);
-    activeList.append(center);
-
-    std::uniform_real_distribution<float> angleDist(0, 2.0f * M_PI);
-    std::uniform_real_distribution<float> radiusDist(minDistance, minDistance * 2.0f);
-
-    while (!activeList.isEmpty() && points.size() < numPoints) {
-        std::uniform_int_distribution<int> indexDist(0, activeList.size() - 1);
-        int randomIndex = indexDist(gen);
-        QPointF point = activeList[randomIndex];
-
-        bool foundCandidate = false;
-        for (int i = 0; i < k; ++i) {
-            float angle = angleDist(gen);
-            float radius = radiusDist(gen);
-            QPointF candidate(point.x() + radius * qCos(angle),
-                              point.y() + radius * qSin(angle));
-
-            // Check if candidate is inside the territory and not too close to city
-            if (!isInsideTerritory(candidate) || isTooCloseToCity(candidate)) continue;
-
-            // Check if candidate is far enough from all existing points
-            bool valid = true;
-            for (const QPointF &existing : points) {
-                float dist = qSqrt(qPow(candidate.x() - existing.x(), 2) +
-                                   qPow(candidate.y() - existing.y(), 2));
-                if (dist < minDistance) {
-                    valid = false;
-                    break;
-                }
-            }
-
-            if (valid) {
-                points.append(candidate);
-                activeList.append(candidate);
-                foundCandidate = true;
-                break;
-            }
-        }
-
-        if (!foundCandidate) {
-            activeList.removeAt(randomIndex);
-        }
-    }
-
-    return points;
 }
 
 GameMapWidget::GameMapWidget(QWidget *parent)
@@ -206,6 +88,26 @@ GameMapWidget::GameMapWidget(QWidget *parent)
     m_momentumTimer.setInterval(16);
     connect(&m_momentumTimer, &QTimer::timeout, this, &GameMapWidget::onMomentumTick);
 
+    // Debris from destroyed pieces (60 FPS while any is in flight or on the ground)
+    m_debrisTimer.setInterval(16);
+    connect(&m_debrisTimer, &QTimer::timeout, this, &GameMapWidget::onDebrisTick);
+    m_moveTimer.setInterval(16);
+    connect(&m_moveTimer, &QTimer::timeout, this, [this]() { update(); });
+    m_moveClock.start();
+
+    // Setup camera animation (used for combat zoom in/out and pans between territories)
+    m_viewAnimation = new QVariantAnimation(this);
+    m_viewAnimation->setStartValue(0.0);
+    m_viewAnimation->setEndValue(1.0);
+    m_viewAnimation->setEasingCurve(QEasingCurve::InOutCubic);
+    connect(m_viewAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        float t = value.toFloat();
+        QPointF center = m_animStartCenter + (m_animEndCenter - m_animStartCenter) * t;
+        float logZoom = (1.0f - t) * qLn(m_animStartZoom) + t * qLn(m_animEndZoom)
+                        - m_animZoomDip * qSin(static_cast<float>(M_PI) * t);
+        applyView(center, qExp(logZoom));
+    });
+
     // Setup click sound
     m_clickSound = new QSoundEffect(this);
     m_clickSound->setSource(QUrl("qrc:/images/click.wav"));
@@ -220,6 +122,7 @@ GameMapWidget::~GameMapWidget()
 {
     makeCurrent();
 
+    m_voxelRenderer.cleanup();
     delete m_shaderProgram;
     delete m_screenShader;
     delete m_iconShader;
@@ -324,6 +227,17 @@ void GameMapWidget::createMenuBar()
 
     viewMenu->addSeparator();
 
+    // Toggle between the 3D voxel pieces and the flat icons
+    QAction *voxelPiecesAction = viewMenu->addAction("3D &Voxel Pieces");
+    voxelPiecesAction->setCheckable(true);
+    voxelPiecesAction->setChecked(m_voxelPiecesEnabled);
+    connect(voxelPiecesAction, &QAction::toggled, this, [this](bool checked) {
+        m_voxelPiecesEnabled = checked;
+        update();
+    });
+
+    viewMenu->addSeparator();
+
     // Heat map visualization submenu
     QMenu *heatMapMenu = viewMenu->addMenu("&Heat Map");
 
@@ -396,6 +310,7 @@ void GameMapWidget::initializeGL()
     loadTextures();
     createOwnershipTexture();
     createIconResources();
+    m_voxelRenderer.initialize();
     createFramebuffer();
     updateMvpMatrix();
 
@@ -525,6 +440,30 @@ void GameMapWidget::loadTextures()
     // Convert to grayscale format for consistent pixel access
     m_indexImage = m_indexImage.convertToFormat(QImage::Format_Grayscale8);
     qDebug() << "Territory index loaded:" << m_indexImage.width() << "x" << m_indexImage.height();
+
+    // The black city dots printed on the map, which roads start and end at.
+    QFile anchors(":/images/city_anchors.csv");
+    if (anchors.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        anchors.readLine();   // header: ID,Name,X,Y
+        while (!anchors.atEnd()) {
+            const QStringList f = QString::fromUtf8(anchors.readLine()).trimmed().split(QLatin1Char(','));
+            if (f.size() >= 4) m_cityAnchors.insert(f[0].toInt(), QPointF(f[2].toDouble(), f[3].toDouble()));
+        }
+    } else {
+        qWarning() << "Failed to open city_anchors.csv from resources";
+    }
+
+    // The coins of the income track along the bottom of the map (10 to 260 in fives).
+    QFile track(":/images/income_track.csv");
+    if (track.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        track.readLine();   // header: Value,X,Y
+        while (!track.atEnd()) {
+            const QStringList f = QString::fromUtf8(track.readLine()).trimmed().split(QLatin1Char(','));
+            if (f.size() >= 3) m_incomeTrack.insert(f[0].toInt(), QPointF(f[1].toDouble(), f[2].toDouble()));
+        }
+    } else {
+        qWarning() << "Failed to open income_track.csv from resources";
+    }
 
     // Create index texture with NEAREST filtering (no interpolation!)
     m_indexTexture = new QOpenGLTexture(m_indexImage);
@@ -1310,7 +1249,7 @@ void GameMapWidget::createIconResources()
     }
 
     // Load city icon texture
-    QImage cityImage(":/images/newCityIcon.png");
+    QImage cityImage = VoxelIcons::image(VoxelPieceKind::City, QChar(), 128);
     if (!cityImage.isNull()) {
         m_cityIconTexture = new QOpenGLTexture(cityImage.mirrored());
         m_cityIconTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1322,7 +1261,7 @@ void GameMapWidget::createIconResources()
     }
 
     // Load fortified city icon texture
-    QImage fortifiedImage(":/images/walledCityIcon.png");
+    QImage fortifiedImage = VoxelIcons::image(VoxelPieceKind::WalledCity, QChar(), 128);
     if (!fortifiedImage.isNull()) {
         m_fortifiedCityIconTexture = new QOpenGLTexture(fortifiedImage.mirrored());
         m_fortifiedCityIconTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1334,7 +1273,7 @@ void GameMapWidget::createIconResources()
     }
 
     // Load burning city icon texture (for cities marked for destruction)
-    QImage burningImage(":/images/fireCityIcon.png");
+    QImage burningImage = VoxelIcons::image(VoxelPieceKind::BurningCity, QChar(), 128);
     if (!burningImage.isNull()) {
         m_burningCityIconTexture = new QOpenGLTexture(burningImage.mirrored());
         m_burningCityIconTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1349,7 +1288,8 @@ void GameMapWidget::createIconResources()
     const char* galleyColorNames[NUM_PLAYER_COLORS] = {"red", "blue", "green", "yellow", "orange", "black"};
     for (int p = 0; p < NUM_PLAYER_COLORS; ++p) {
         QString path = QString(":/images/colored/galleyIcon_%1.png").arg(galleyColorNames[p]);
-        QImage galleyImage(path);
+        // Voxel sprite in this color slot's player color (slots: red A, blue C, green B, yellow D, orange F, black E)
+        QImage galleyImage = VoxelIcons::image(VoxelPieceKind::Galley, QLatin1Char("ACBDFE"[p]), 128);
         if (!galleyImage.isNull()) {
             m_galleyIconTextures[p] = new QOpenGLTexture(galleyImage.mirrored());
             m_galleyIconTextures[p]->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1370,7 +1310,11 @@ void GameMapWidget::createIconResources()
     for (int u = 0; u < NUM_UNIT_TYPES; ++u) {
         for (int p = 0; p < NUM_PLAYER_COLORS; ++p) {
             QString path = QString(":/images/colored/%1Icon_%2.png").arg(unitNames[u]).arg(colorNames[p]);
-            QImage image(path);
+            static const VoxelPieceKind unitKinds[NUM_UNIT_TYPES] = {
+                VoxelPieceKind::Caesar, VoxelPieceKind::Centurion, VoxelPieceKind::Legionary,
+                VoxelPieceKind::Eques, VoxelPieceKind::Onager,
+            };
+            QImage image = VoxelIcons::image(unitKinds[u], QLatin1Char("ACBDFE"[p]), 128);
             if (!image.isNull()) {
                 m_unitIconTextures[u][p] = new QOpenGLTexture(image.mirrored());
                 m_unitIconTextures[u][p]->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
@@ -1401,6 +1345,9 @@ void GameMapWidget::renderRoads()
     struct RoadSegment {
         QPointF from;
         QPointF to;
+        int fromId;
+        int toId;
+        QString key;   // "A|B", names sorted
     };
     QList<RoadSegment> segments;
 
@@ -1411,11 +1358,65 @@ void GameMapWidget::renderRoads()
             Territory toTerritory = m_graph->getTerritory(road.second);
             if (!fromTerritory.name.isEmpty() && !toTerritory.name.isEmpty()) {
                 RoadSegment seg;
-                seg.from = fromTerritory.centroid;
-                seg.to = toTerritory.centroid;
+                seg.from = cityAnchor(fromTerritory);
+                seg.to = cityAnchor(toTerritory);
+                seg.fromId = fromTerritory.id;
+                seg.toId = toTerritory.id;
+                seg.key = road.first < road.second ? road.first + "|" + road.second
+                                                   : road.second + "|" + road.first;
                 segments.append(seg);
             }
         }
+    }
+
+    // With voxel pieces on, roads are paving stones drawn with the pieces (pass 3).
+    // They form one network: a new road is routed to share road already built where
+    // that paves less, so roads meet at junctions. New roads are added to the network
+    // as they are built; it is rebuilt from scratch only when a road goes away. The GPU
+    // copy is only replaced when the set of roads changes.
+    if (useVoxelPieces()) {
+        QStringList keys;
+        for (const RoadSegment &seg : segments) keys << seg.key;
+        keys.sort();
+        keys.removeDuplicates();
+        const QString roadSetKey = keys.join(QLatin1Char(','));
+        if (roadSetKey != m_roadSetKey || !m_roadStonesUploaded) {
+            if (m_seaIds.isEmpty()) {
+                for (int id = 1; id < 256; ++id) {
+                    const QString name = m_graph->getTerritoryNameById(id);
+                    if (!name.isEmpty() && m_graph->isSeaTerritory(name)) m_seaIds.insert(id);
+                }
+            }
+            const QSet<QString> wanted(keys.begin(), keys.end());
+            bool grows = !m_roadNetworkKeys.isEmpty();
+            for (const QString &key : m_roadNetworkKeys) grows = grows && wanted.contains(key);
+            if (!grows) {
+                m_roadNetwork = VoxelRoads::Network(m_indexImage, m_seaIds);
+                m_roadNetworkKeys.clear();
+            }
+
+            // Shortest roads first, so longer ones can join them.
+            QVector<RoadSegment> fresh;
+            QSet<QString> added(m_roadNetworkKeys.begin(), m_roadNetworkKeys.end());
+            for (const RoadSegment &seg : segments) {
+                if (added.contains(seg.key)) continue;
+                added.insert(seg.key);
+                fresh << seg;
+            }
+            std::sort(fresh.begin(), fresh.end(), [](const RoadSegment &a, const RoadSegment &b) {
+                const double la = QLineF(a.from, a.to).length(), lb = QLineF(b.from, b.to).length();
+                return la != lb ? la < lb : a.key < b.key;
+            });
+            for (const RoadSegment &seg : fresh) {
+                m_roadNetwork.add({seg.fromId, seg.from, seg.toId, seg.to});
+                m_roadNetworkKeys << seg.key;
+            }
+
+            m_voxelRenderer.setRoadStones(m_roadNetwork.stones());
+            m_roadSetKey = roadSetKey;
+            m_roadStonesUploaded = true;
+        }
+        return;
     }
 
     if (segments.isEmpty()) {
@@ -1484,8 +1485,747 @@ void GameMapWidget::renderRoads()
     m_lineShader->release();
 }
 
+void GameMapWidget::buildSpreadCandidates()
+{
+    m_spreadCandidates.clear();
+    if (m_indexImage.isNull()) {
+        return;
+    }
+
+    const int w = m_indexImage.width(), h = m_indexImage.height();
+    auto idAt = [&](int x, int y) -> int {
+        if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+        return m_indexImage.constScanLine(y)[x];  // Format_Grayscale8: one byte per pixel
+    };
+
+    // Eight directions to probe for the border.
+    const float dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                              {0.707f, 0.707f}, {-0.707f, 0.707f}, {0.707f, -0.707f}, {-0.707f, -0.707f}};
+    const int step = 8;
+    const int ringStep = 6, maxRing = 72;
+
+    for (int y = step / 2; y < h; y += step) {
+        for (int x = step / 2; x < w; x += step) {
+            const int id = idAt(x, y);
+            if (id == 0) continue;
+
+            // Distance to the border: the first ring on which some direction leaves the territory.
+            float edge = static_cast<float>(maxRing);
+            for (int r = ringStep; r <= maxRing; r += ringStep) {
+                bool outside = false;
+                for (const auto &d : dirs) {
+                    if (idAt(x + qRound(d[0] * r), y + qRound(d[1] * r)) != id) {
+                        outside = true;
+                        break;
+                    }
+                }
+                if (outside) {
+                    edge = static_cast<float>(r - ringStep / 2);
+                    break;
+                }
+            }
+            m_spreadCandidates[id].append(SpreadCandidate{QPointF(x, y), edge});
+        }
+    }
+    m_spreadCache.clear();
+}
+
+// How pieces walk to a new territory: seconds to gather round the leader, marching speed
+// (map pixels / s, with limits on the march's length), seconds to spread out on arrival,
+// and the gap between pieces in the marching group (fraction of the icon size).
+constexpr double MOVE_GATHER = 0.45;
+constexpr double MOVE_SPEED = 260.0;
+constexpr double MOVE_MARCH_MIN = 0.6;
+constexpr double MOVE_MARCH_MAX = 2.5;
+constexpr double MOVE_DISPERSE = 0.45;
+constexpr double MOVE_SPACING = 0.5;
+
+void GameMapWidget::updatePieceMoves(const QVector<PieceSpot> &spots)
+{
+    const double now = m_moveClock.elapsed() / 1000.0;
+    for (auto it = m_moves.begin(); it != m_moves.end();) {
+        const PieceMove &m = it.value();
+        if (now >= m.startTime + m.gather + m.march + m.disperse) it = m_moves.erase(it);
+        else ++it;
+    }
+
+    // Pieces drawn in another territory last frame have moved. Group them by owner and
+    // by where they came from and went to: each group walks together.
+    QMap<QString, QVector<int>> groups;
+    for (int i = 0; i < spots.size(); ++i) {
+        const PieceSpot &s = spots[i];
+        const auto was = m_shownTerritory.constFind(s.piece);
+        if (was == m_shownTerritory.constEnd() || was.value() == s.territory || !m_shownPos.contains(s.piece)) continue;
+        groups[QStringLiteral("%1|%2|%3").arg(reinterpret_cast<quintptr>(s.owner)).arg(was.value(), s.territory)] << i;
+    }
+
+    for (auto g = groups.cbegin(); g != groups.cend(); ++g) {
+        QVector<int> members = g.value();
+
+        // The group forms up round its leader (a Caesar or general), or round its middle.
+        int leader = -1;
+        for (int i : members) {
+            if (spots[i].leader) {
+                leader = i;
+                break;
+            }
+        }
+        QPointF anchorFrom(0, 0), anchorTo(0, 0);
+        if (leader >= 0) {
+            anchorFrom = m_shownPos.value(spots[leader].piece);
+            anchorTo = spots[leader].pos;
+        } else {
+            for (int i : members) {
+                anchorFrom += m_shownPos.value(spots[i].piece);
+                anchorTo += spots[i].pos;
+            }
+            anchorFrom /= members.size();
+            anchorTo /= members.size();
+        }
+
+        // Places in the group: the leader in the middle, the rest in rings round it, the
+        // pieces nearest the leader taking the inner places.
+        std::sort(members.begin(), members.end(), [&](int a, int b) {
+            if ((a == leader) != (b == leader)) return a == leader;
+            const QPointF da = m_shownPos.value(spots[a].piece) - anchorFrom;
+            const QPointF db = m_shownPos.value(spots[b].piece) - anchorFrom;
+            return QPointF::dotProduct(da, da) < QPointF::dotProduct(db, db);
+        });
+        const double gap = MOVE_SPACING * m_shownSize.value(spots[members.first()].piece, spots[members.first()].size);
+        QVector<QPointF> places;
+        if (leader < 0) places << QPointF(0, 0);
+        for (int ring = (leader >= 0 ? 0 : 1); places.size() < members.size(); ++ring) {
+            if (ring == 0) {
+                places << QPointF(0, 0);
+                continue;
+            }
+            const int ringSize = 6 * ring;
+            for (int k = 0; k < ringSize && places.size() < members.size(); ++k) {
+                const double a = (k + 0.5 * (ring % 2)) * 2.0 * M_PI / ringSize;
+                places << QPointF(std::cos(a), std::sin(a)) * (ring * gap);
+            }
+        }
+
+        const double march = qBound(MOVE_MARCH_MIN, QLineF(anchorFrom, anchorTo).length() / MOVE_SPEED, MOVE_MARCH_MAX);
+        for (int k = 0; k < members.size(); ++k) {
+            const PieceSpot &s = spots[members[k]];
+            PieceMove m;
+            m.start = m_shownPos.value(s.piece);
+            m.offset = places[k];
+            m.anchorFrom = anchorFrom;
+            m.anchorTo = anchorTo;
+            m.end = s.pos;
+            m.startSize = m_shownSize.value(s.piece, s.size);
+            m.endSize = s.size;
+            m.startLift = m_shownLift.value(s.piece, 0.0f);
+            m.endLift = s.lift;
+            m.startTime = now;
+            m.gather = MOVE_GATHER;
+            m.march = march;
+            m.disperse = MOVE_DISPERSE;
+            m_moves.insert(s.piece, m);
+        }
+    }
+
+    // Pieces that stayed put but whose spot changed (the territory's pieces were spread
+    // out again as others left or arrived) slide over to it.
+    for (const PieceSpot &s : spots) {
+        // (Not aboard a galley: those ride along with it.)
+        if (s.aboard || m_moves.contains(s.piece) || m_shownTerritory.value(s.piece) != s.territory) continue;
+        const auto shownAt = m_shownPos.constFind(s.piece);
+        if (shownAt == m_shownPos.constEnd() || QLineF(shownAt.value(), s.pos).length() < 2.0) continue;
+        PieceMove m;
+        m.start = shownAt.value();
+        m.offset = QPointF(0, 0);
+        m.anchorFrom = m.anchorTo = shownAt.value();   // no gathering or marching: straight there
+        m.end = s.pos;
+        m.startSize = m.endSize = s.size;
+        m.startLift = m.endLift = s.lift;
+        m.startTime = now;
+        m.gather = 0.0;
+        m.march = 0.0;
+        m.disperse = MOVE_DISPERSE;
+        m_moves.insert(s.piece, m);
+    }
+
+    // Remember where each piece is drawn this frame; forget pieces no longer drawn.
+    QHash<const GamePiece*, QString> territories;
+    QHash<const GamePiece*, QPointF> shown;
+    QHash<const GamePiece*, float> shownSize, shownLift;
+    for (const PieceSpot &s : spots) {
+        QPointF p = s.pos;
+        float yaw = 0.0f, size = s.size, lift = s.lift;
+        movingPiece(s.piece, &p, &yaw, &size, &lift);
+        territories.insert(s.piece, s.territory);
+        shown.insert(s.piece, p);
+        shownSize.insert(s.piece, size);
+        shownLift.insert(s.piece, lift);
+    }
+    for (auto it = m_moves.begin(); it != m_moves.end();) {
+        if (!territories.contains(it.key())) it = m_moves.erase(it);
+        else ++it;
+    }
+    m_shownTerritory = territories;
+    m_shownPos = shown;
+    m_shownSize = shownSize;
+    m_shownLift = shownLift;
+
+    if (m_moves.isEmpty() && m_galleySails.isEmpty() && m_incomeSlides.isEmpty() && !m_anyDisputed) m_moveTimer.stop();
+    else if (!m_moveTimer.isActive()) m_moveTimer.start();
+}
+
+// How galleys sail between sea zones (by sea, round the land: see VoxelRoads::SeaChart):
+// speed in map pixels / s along the course, with limits on how long a passage takes, and
+// the fraction of it spent turning onto the course and back.
+constexpr double SAIL_SPEED = 240.0;
+constexpr double SAIL_MIN = 0.8;
+constexpr double SAIL_MAX = 5.0;   // long enough to round Italy at a steady pace
+constexpr double SAIL_TURN = 0.18;
+constexpr double SAIL_LOOK = 15.0;   // map pixels ahead and behind, for the heading on a curve
+
+void GameMapWidget::sailGalley(const GamePiece *galley, QPointF *pos, float *yawDegrees)
+{
+    const double now = m_moveClock.elapsed() / 1000.0;
+    const QPointF target = *pos;
+    const float restYaw = *yawDegrees;
+
+    // A new spot (the galley moved, or was moved again mid-passage): set sail from
+    // wherever it is shown now, by sea, round the land. A galley seen for the first
+    // time just appears.
+    auto sail = m_galleySails.find(galley);
+    const bool heading = sail != m_galleySails.end() && QLineF(sail->to, target).length() <= 1.0;
+    if (!heading) {
+        const auto shown = m_galleyShownPos.constFind(galley);
+        if (shown != m_galleyShownPos.constEnd() && QLineF(shown.value(), target).length() > 2.0) {
+            if (m_seaChart.isNull() && !m_indexImage.isNull()) {
+                QSet<int> seaIds = m_seaIds;
+                if (seaIds.isEmpty()) {
+                    for (int id = 1; id < 256; ++id) {
+                        const QString name = m_graph->getTerritoryNameById(id);
+                        if (!name.isEmpty() && m_graph->isSeaTerritory(name)) seaIds.insert(id);
+                    }
+                }
+                m_seaChart = VoxelRoads::SeaChart(m_indexImage, seaIds);
+            }
+            GalleySail s;
+            s.to = target;
+            s.course = m_seaChart.route(shown.value(), target);
+            s.along.reserve(s.course.size());
+            double length = 0.0;
+            for (int i = 0; i < s.course.size(); ++i) {
+                if (i > 0) length += QLineF(s.course[i - 1], s.course[i]).length();
+                s.along << length;
+            }
+            s.startTime = now;
+            s.duration = qBound(SAIL_MIN, length / SAIL_SPEED, SAIL_MAX);
+            sail = m_galleySails.insert(galley, s);
+        } else {
+            m_galleySails.remove(galley);
+            sail = m_galleySails.end();
+        }
+    }
+
+    if (sail != m_galleySails.end()) {
+        const double u = (now - sail->startTime) / sail->duration;
+        if (u >= 1.0 || sail->course.size() < 2) {
+            m_galleySails.erase(sail);
+        } else {
+            const double t = qMax(0.0, u);
+            const double eased = t * t * (3.0 - 2.0 * t);
+            const QVector<QPointF> &course = sail->course;
+            const QVector<double> &along = sail->along;
+            auto at = [&](double s) {
+                s = qBound(0.0, s, along.last());
+                int i = static_cast<int>(std::upper_bound(along.begin(), along.end(), s) - along.begin());
+                i = qBound(1, i, static_cast<int>(course.size()) - 1);
+                const double seg = along[i] - along[i - 1];
+                const double f = seg > 1e-9 ? (s - along[i - 1]) / seg : 0.0;
+                return course[i - 1] + (course[i] - course[i - 1]) * f;
+            };
+            const double s = eased * along.last();
+            *pos = at(s);
+
+            // Bow along the course (yaw: forward is (sin a, cos a), x east, y south),
+            // turning onto it at the start and back to the usual heading at the end.
+            const QPointF d = at(s + SAIL_LOOK) - at(s - SAIL_LOOK);
+            if (QPointF::dotProduct(d, d) > 1e-6) {
+                const float bearing = static_cast<float>(qRadiansToDegrees(std::atan2(d.x(), d.y())));
+                float turn = 1.0f;
+                if (t < SAIL_TURN) turn = static_cast<float>(t / SAIL_TURN);
+                else if (t > 1.0 - SAIL_TURN) turn = static_cast<float>((1.0 - t) / SAIL_TURN);
+                turn = turn * turn * (3.0f - 2.0f * turn);
+                const float delta = std::remainder(bearing - restYaw, 360.0f);   // the short way round
+                *yawDegrees = restYaw + delta * turn;
+            }
+        }
+    }
+    m_galleyShownPos.insert(galley, *pos);
+}
+
+bool GameMapWidget::movingPiece(const GamePiece *piece, QPointF *pos, float *yawDegrees, float *size, float *lift) const
+{
+    const auto it = m_moves.constFind(piece);
+    if (it == m_moves.constEnd()) return false;
+    const PieceMove &m = it.value();
+
+    // Gather into the group, march with it, spread out to its spot; each leg eased.
+    const double t = m_moveClock.elapsed() / 1000.0 - m.startTime;
+    // The group closes up or opens out as its pieces shrink or grow on the way.
+    const double spread = m.startSize > 0.0f ? m.endSize / m.startSize : 1.0;
+    const QPointF placeFrom = m.anchorFrom + m.offset, placeTo = m.anchorTo + m.offset * spread;
+    QPointF a, b;
+    double u;
+    if (t < m.gather) {
+        a = m.start;
+        b = placeFrom;
+        u = t / m.gather;
+    } else if (t < m.gather + m.march) {
+        a = placeFrom;
+        b = placeTo;
+        u = (t - m.gather) / m.march;
+    } else {
+        a = placeTo;
+        b = m.end;
+        u = (t - m.gather - m.march) / m.disperse;
+    }
+    u = qBound(0.0, u, 1.0);
+    const double eased = u * u * (3.0 - 2.0 * u);
+    *pos = a + (b - a) * eased;
+
+    // Size and height change on the march (shrinking onto a galley's deck, or growing
+    // back on landing): full size while gathering, the new size once spreading out.
+    const double sizing = t < m.gather ? 0.0 : t < m.gather + m.march ? eased : 1.0;
+    *size = static_cast<float>(m.startSize + (m.endSize - m.startSize) * sizing);
+    *lift = static_cast<float>(m.startLift + (m.endLift - m.startLift) * sizing);
+
+    // Face the way it is walking (yaw: forward is (sin a, cos a), x east, y south).
+    const QPointF d = b - a;
+    if (QPointF::dotProduct(d, d) > 1.0)
+        *yawDegrees = static_cast<float>(qRadiansToDegrees(std::atan2(d.x(), d.y())));
+    return true;
+}
+
+void GameMapWidget::arrangeBattle(const Territory &territory, const QVector<GamePiece*> &pieces,
+                                  const QVector<Player*> &owners, QList<QPointF> &positions,
+                                  QVector<float> &facing) const
+{
+    const int n = std::min({static_cast<int>(pieces.size()), static_cast<int>(owners.size()),
+                            static_cast<int>(positions.size()), static_cast<int>(facing.size())});
+    QVector<Player*> present;
+    for (int i = 0; i < n; ++i)
+        if (owners[i] && !present.contains(owners[i])) present << owners[i];
+    if (present.size() < 2) return;
+
+    // The territory a player's leaders moved in from (the most common one), if any.
+    auto originOf = [&](Player *player) -> QString {
+        QMap<QString, int> votes;   // sorted, so ties go the same way every frame
+        for (int i = 0; i < n; ++i) {
+            if (owners[i] != player) continue;
+            QString from;
+            if (auto *caesar = dynamic_cast<CaesarPiece*>(pieces[i])) from = caesar->getLastTerritoryName();
+            else if (auto *general = dynamic_cast<GeneralPiece*>(pieces[i])) from = general->getLastTerritoryName();
+            if (!from.isEmpty() && from != territory.name) votes[from]++;
+        }
+        QString best;
+        int bestVotes = 0;
+        for (auto it = votes.cbegin(); it != votes.cend(); ++it) {
+            if (it.value() > bestVotes) {
+                best = it.key();
+                bestVotes = it.value();
+            }
+        }
+        return best;
+    };
+
+    // The defender holds the territory; the attacker is the player on turn, else the
+    // one who moved in, else any other player present.
+    Player *defender = nullptr;
+    for (Player *p : present)
+        if (p->getOwnedTerritories().contains(territory.name)) defender = p;
+    Player *attacker = nullptr;
+    for (Player *p : present)
+        if (p != defender && p->isMyTurn()) attacker = p;
+    if (!attacker) {
+        for (Player *p : present) {
+            if (p != defender && !originOf(p).isEmpty()) {
+                attacker = p;
+                break;
+            }
+        }
+    }
+    if (!attacker) {
+        for (Player *p : present) {
+            if (p != defender) {
+                attacker = p;
+                break;
+            }
+        }
+    }
+    if (!attacker) return;
+
+    // The direction of the attack: from the territory the attacker came in from (or,
+    // failing that, a neighbor the attacker holds) toward the armies here.
+    QString origin = originOf(attacker);
+    if (origin.isEmpty()) {
+        QStringList held;
+        for (const QString &nb : m_graph->getNeighbors(territory.name))
+            if (attacker->getOwnedTerritories().contains(nb)) held << nb;
+        held.sort();
+        if (!held.isEmpty()) origin = held.first();
+    }
+    QPointF here(0, 0);
+    for (int i = 0; i < n; ++i) here += positions[i];
+    here /= n;
+    QPointF dir(1, 0);   // no idea where they came from: attack from the west
+    if (!origin.isEmpty()) {
+        const Territory from = m_graph->getTerritory(origin);
+        if (!from.name.isEmpty()) {
+            const QPointF d = here - from.centroid;
+            const double len = std::hypot(d.x(), d.y());
+            if (len > 1e-6) dir = d / len;
+        }
+    }
+
+    // Split the spots across the line of attack: the attackers take the ones nearest
+    // where they came from, the defenders the rest.
+    QVector<int> order(n);
+    for (int i = 0; i < n; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        return QPointF::dotProduct(positions[a], dir) < QPointF::dotProduct(positions[b], dir);
+    });
+    const QList<QPointF> spots = positions;
+    int next = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < n; ++i) {
+            if ((owners[i] == attacker) != (pass == 0)) continue;
+            positions[i] = spots[order[next++]];
+        }
+    }
+
+    // Attackers face along the attack, backs to where they came from; defenders face them.
+    // Yaw a: forward is (sin a, cos a) in map axes (x east, y south).
+    const float attackYaw = static_cast<float>(qRadiansToDegrees(std::atan2(dir.x(), dir.y())));
+    for (int i = 0; i < n; ++i)
+        facing[i] = owners[i] == attacker ? attackYaw : attackYaw + 180.0f;
+}
+
+QList<QPointF> GameMapWidget::spreadPositions(const Territory &territory, int count, const QPointF &cityPos,
+                                              float cityRadius, float pieceSize)
+{
+    QList<QPointF> result;
+    if (count <= 0) {
+        return result;
+    }
+
+    const bool hasCity = cityRadius > 0.0f;
+    const QString cacheKey = QString("%1|%2|%3|%4").arg(territory.id).arg(count)
+                                 .arg(hasCity ? qRound(cityRadius) : 0).arg(qRound(pieceSize));
+    auto cached = m_spreadCache.constFind(cacheKey);
+    if (cached != m_spreadCache.constEnd()) {
+        return cached.value();
+    }
+
+    if (m_spreadCandidates.isEmpty()) {
+        buildSpreadCandidates();
+    }
+    const QVector<SpreadCandidate> all = m_spreadCandidates.value(territory.id);
+
+    // Pieces are taller than they are wide, so vertical gaps count for less: the
+    // layout then leaves more room between pieces stacked north-south.
+    auto dist2 = [](const QPointF &a, const QPointF &b) -> float {
+        const float dx = static_cast<float>(a.x() - b.x());
+        const float dy = static_cast<float>(a.y() - b.y()) * 0.7f;
+        return dx * dx + dy * dy;
+    };
+    auto clearOfCity = [&](const QPointF &p) {
+        return !hasCity || QLineF(p, cityPos).length() >= cityRadius;
+    };
+
+    // Usable spots: away from the border and the city. Small territories relax the
+    // border margin until there is room to choose from.
+    QVector<QPointF> cands;
+    for (float margin = pieceSize * 0.35f; ; margin *= 0.5f) {
+        cands.clear();
+        for (const SpreadCandidate &c : all) {
+            if (c.edgeDistance >= margin && clearOfCity(c.pos)) cands.append(c.pos);
+        }
+        if (cands.size() >= count * 4 || margin < 2.0f) break;
+    }
+
+    if (cands.size() < count) {
+        // Too small to spread out: a tight ring round the centroid (or the city).
+        const float radius = hasCity ? cityRadius : pieceSize * 0.3f;
+        for (int i = 0; i < count; ++i) {
+            const float angle = (count == 1 && !hasCity) ? 0.0f : i * 2.0f * float(M_PI) / count - float(M_PI) / 2;
+            const float r = (count == 1 && !hasCity) ? 0.0f : radius;
+            result.append((hasCity ? cityPos : territory.centroid) + QPointF(r * qCos(angle), r * qSin(angle)));
+        }
+        m_spreadCache.insert(cacheKey, result);
+        return result;
+    }
+
+    // Seed with farthest-point sampling: start nearest the centroid (or, with a city,
+    // as far from it as possible), then keep taking the spot farthest from all others.
+    QVector<QPointF> sites;
+    QVector<float> nearest(cands.size(), std::numeric_limits<float>::max());
+    auto absorb = [&](const QPointF &p) {
+        for (int i = 0; i < cands.size(); ++i) nearest[i] = qMin(nearest[i], dist2(cands[i], p));
+    };
+    if (hasCity) {
+        absorb(cityPos);
+    } else {
+        int best = 0;
+        for (int i = 1; i < cands.size(); ++i) {
+            if (dist2(cands[i], territory.centroid) < dist2(cands[best], territory.centroid)) best = i;
+        }
+        sites.append(cands[best]);
+        absorb(cands[best]);
+    }
+    while (sites.size() < count) {
+        int best = 0;
+        for (int i = 1; i < cands.size(); ++i) {
+            if (nearest[i] > nearest[best]) best = i;
+        }
+        sites.append(cands[best]);
+        absorb(cands[best]);
+    }
+
+    // Lloyd relaxation: move each piece to the middle of the spots closest to it, so
+    // every piece gets an even share of the territory. The city keeps its own share.
+    for (int iter = 0; iter < 8; ++iter) {
+        QVector<QPointF> sum(count, QPointF(0, 0));
+        QVector<int> n(count, 0);
+        for (const QPointF &c : cands) {
+            int best = 0;
+            float bestD = dist2(c, sites[0]);
+            for (int s = 1; s < count; ++s) {
+                const float d = dist2(c, sites[s]);
+                if (d < bestD) { bestD = d; best = s; }
+            }
+            if (hasCity && dist2(c, cityPos) < bestD) continue;
+            sum[best] += c;
+            ++n[best];
+        }
+        for (int s = 0; s < count; ++s) {
+            if (n[s] == 0) continue;
+            const QPointF target = sum[s] / n[s];
+            // Snap back onto a usable spot (a cluster's centre can fall outside a curved territory).
+            int best = 0;
+            for (int i = 1; i < cands.size(); ++i) {
+                if (dist2(cands[i], target) < dist2(cands[best], target)) best = i;
+            }
+            sites[s] = cands[best];
+        }
+    }
+
+    for (const QPointF &p : sites) result.append(p);
+    m_spreadCache.insert(cacheKey, result);
+    return result;
+}
+
+bool GameMapWidget::useVoxelPieces() const
+{
+    return m_voxelPiecesEnabled && m_voxelRenderer.isReady();
+}
+
+void GameMapWidget::renderVoxelPieces()
+{
+    if (!useVoxelPieces() || (m_voxelQueue.isEmpty() && m_debris.isEmpty() && !m_voxelRenderer.hasRoadStones())) {
+        return;
+    }
+    m_voxelRenderer.render(m_voxelQueue, m_debris.cubes(), m_mvpMatrix, m_mapSize);
+}
+
+void GameMapWidget::explodePiece(GamePiece *piece)
+{
+    if (!piece || !useVoxelPieces() || m_destroyedPieces.contains(piece)) return;
+    auto it = m_pieceInstances.constFind(piece);
+    if (it == m_pieceInstances.constEnd()) return;   // not on screen (e.g. aboard a galley)
+
+    float voxelSize = 1.0f;
+    const QVector<VoxelPieceRenderer::WorldVoxel> voxels = m_voxelRenderer.worldVoxels(it.value(), &voxelSize);
+    const bool overWater = m_graph && m_graph->isSeaTerritory(piece->getTerritoryName());
+    m_debris.explode(voxels, voxelSize, it.value().brightness, overWater);
+
+    m_destroyedPieces.insert(piece);
+    if (!m_debrisTimer.isActive()) {
+        m_debrisClock.start();
+        m_debrisTimer.start();
+    }
+    update();
+}
+
+// Blowing up a city: the zoom in, a pause on the burning city, the blast, and time to
+// watch the debris fall before the next city (or the zoom back out).
+constexpr int DEMOLISH_ZOOM_MS = 800;
+constexpr int DEMOLISH_PAUSE_MS = 500;
+constexpr int DEMOLISH_WATCH_MS = 2200;
+constexpr float DEMOLISH_ZOOM = 3.0f;
+
+void GameMapWidget::demolishCity(const QString &territoryName, Player *owner)
+{
+    if (!m_graph) return;
+    const Territory territory = m_graph->getTerritory(territoryName);
+    if (territory.name.isEmpty()) return;
+
+    // The city as renderCityIcons() draws one marked for destruction.
+    const float areaRatio = static_cast<float>(territory.area) / 50000.0f;
+    Demolition d;
+    d.territory = territoryName;
+    d.inst.kind = VoxelPieceKind::BurningCity;
+    d.inst.mapPos = cityAnchor(territory);
+    d.inst.sizePx = m_iconSize * CITY_SCALE * qBound(0.75f, qSqrt(areaRatio), 2.0f);
+    d.inst.teamColor = owner ? VoxelPieceRenderer::teamColorForPlayer(owner->getId()) : QColor(128, 128, 128);
+    d.inst.brightness = 1.0f;
+    m_demolitions.append(d);
+    update();
+
+    if (!m_demolitionRunning) runNextDemolition();
+}
+
+void GameMapWidget::runNextDemolition()
+{
+    if (m_demolitions.isEmpty()) {
+        m_demolitionRunning = false;
+        animateResetView();
+        return;
+    }
+    m_demolitionRunning = true;
+
+    // Zoom in on the city, as for a battle.
+    const QPointF at = m_demolitions.first().inst.mapPos;
+    const QPointF centre(at.x() / m_mapSize.width() * 2.0 - 1.0, 1.0 - at.y() / m_mapSize.height() * 2.0);
+    animateViewTo(centre, DEMOLISH_ZOOM, DEMOLISH_ZOOM_MS);
+
+    QTimer::singleShot(DEMOLISH_ZOOM_MS + DEMOLISH_PAUSE_MS, this, [this]() {
+        if (m_demolitions.isEmpty()) {
+            runNextDemolition();
+            return;
+        }
+        const Demolition d = m_demolitions.takeFirst();
+        if (useVoxelPieces()) {
+            float voxelSize = 1.0f;
+            const QVector<VoxelPieceRenderer::WorldVoxel> voxels = m_voxelRenderer.worldVoxels(d.inst, &voxelSize);
+            m_debris.explode(voxels, voxelSize, d.inst.brightness, false, VoxelDebris::Style::Blast);
+            if (!m_debrisTimer.isActive()) {
+                m_debrisClock.start();
+                m_debrisTimer.start();
+            }
+        }
+        update();
+        QTimer::singleShot(DEMOLISH_WATCH_MS, this, [this]() { runNextDemolition(); });
+    });
+}
+
+void GameMapWidget::onDebrisTick()
+{
+    const float dt = m_debrisClock.restart() / 1000.0f;
+    if (!m_debris.step(dt)) {
+        m_debrisTimer.stop();
+    }
+    update();
+}
+
+// Lays out cities, galleys and units. With voxel pieces on, each one is queued for
+// renderVoxelPieces() (drawn after the map reaches the screen) instead of drawing its
+// flat icon into the FBO; the layout is the same either way.
 void GameMapWidget::renderCityIcons()
 {
+    m_voxelQueue.clear();
+    m_pieceInstances.clear();
+    const bool voxels = useVoxelPieces();
+    // Exploded pieces still in their owner's lists keep their layout slot but are not drawn.
+    // Once a piece is gone from the lists it is dropped from m_destroyedPieces.
+    QSet<const GamePiece*> stillDestroyed;
+    auto queueVoxel = [this, &stillDestroyed](VoxelPieceKind kind, const QPointF &pos, float size, Player *owner,
+                                              const GamePiece *piece = nullptr,
+                                              float yawDegrees = std::numeric_limits<float>::quiet_NaN(),
+                                              float lift = 0.0f, float hop = 0.0f, float brandish = -1.0f) {
+        if (piece && m_destroyedPieces.contains(piece)) {
+            stillDestroyed.insert(piece);
+            return;
+        }
+        VoxelPieceRenderer::Instance inst;
+        inst.kind = kind;
+        inst.mapPos = pos;
+        inst.sizePx = size;
+        inst.teamColor = owner ? VoxelPieceRenderer::teamColorForPlayer(owner->getId()) : QColor(128, 128, 128);
+        inst.brightness = (owner && owner->isMyTurn()) ? 1.0f : 0.65f;
+        inst.yawDegrees = yawDegrees;
+        inst.lift = lift;
+        inst.hop = hop;
+        inst.brandish = brandish;
+        m_voxelQueue.append(inst);
+        if (piece) m_pieceInstances.insert(piece, inst);
+    };
+    // Runs on every return path below.
+    struct PruneDestroyed {
+        QSet<const GamePiece*> &target;
+        QSet<const GamePiece*> &kept;
+        bool active;
+        ~PruneDestroyed() { if (active) target = kept; }
+    } pruneDestroyed{m_destroyedPieces, stillDestroyed, voxels};
+
+    // Cities being blown up (demolishCity) stand, burning, until their blast.
+    if (voxels) {
+        for (const Demolition &d : m_demolitions) m_voxelQueue.append(d.inst);
+    }
+
+    // Each player's standard stands on the coin of the income track (along the bottom of the
+    // map) that matches their income; players on the same coin stand side by side.
+    if (voxels && !m_incomeTrack.isEmpty()) {
+        const double now = m_moveClock.elapsed() / 1000.0;
+        QSet<const Player*> standing;
+        QMap<int, QList<Player*>> onCoin;
+        for (Player *player : m_players) {
+            if (player->getOwnedTerritories().isEmpty() && player->getCities().isEmpty()) continue;   // out of the game
+            const int income = player->calculateIncome(this);
+            const int coin = qBound(m_incomeTrack.firstKey(), qRound(income / 5.0) * 5, m_incomeTrack.lastKey());
+            onCoin[coin] << player;
+        }
+        for (auto it = onCoin.cbegin(); it != onCoin.cend(); ++it) {
+            const QPointF at = m_incomeTrack.value(it.key(), m_incomeTrack.first());
+            const QList<Player*> &here = it.value();
+            for (int k = 0; k < here.size(); ++k) {
+                const QPointF offset((k - (here.size() - 1) / 2.0) * INCOME_FLAG_GAP, 0.0);
+                const QPointF target = at + offset;
+                const Player *player = here[k];
+
+                // When the income changes, the standard slides along the track to its new coin.
+                QPointF pos = target;
+                const auto shown = m_incomeShown.constFind(player);
+                auto slide = m_incomeSlides.find(player);
+                if (shown != m_incomeShown.constEnd() && QLineF(shown.value(), target).length() > 1.0
+                    && (slide == m_incomeSlides.end() || QLineF(slide->to, target).length() > 1.0)) {
+                    const double distance = QLineF(shown.value(), target).length();
+                    slide = m_incomeSlides.insert(player, IncomeSlide{shown.value(), target, now,
+                                                                      qBound(INCOME_SLIDE_MIN, distance / INCOME_SLIDE_SPEED, INCOME_SLIDE_MAX)});
+                }
+                if (slide != m_incomeSlides.end()) {
+                    const double t = qBound(0.0, (now - slide->startTime) / slide->duration, 1.0);
+                    const double e = t * t * (3.0 - 2.0 * t);   // ease in and out
+                    pos = slide->from + (slide->to - slide->from) * e;
+                    if (t >= 1.0) m_incomeSlides.erase(slide);
+                }
+                m_incomeShown.insert(player, pos);
+                standing.insert(player);
+
+                queueVoxel(VoxelPieceKind::IncomeMarker, pos, INCOME_FLAG_SIZE, here[k]);
+                m_voxelQueue.last().teamColor = VoxelPieces::vividTeamColor(here[k]->getId());   // deep colours stand out on the coins
+            }
+        }
+        // Forget players out of the game (or a new game).
+        for (auto it = m_incomeShown.begin(); it != m_incomeShown.end();) {
+            if (!standing.contains(it.key())) {
+                m_incomeSlides.remove(it.key());
+                it = m_incomeShown.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (!m_incomeSlides.isEmpty() && !m_moveTimer.isActive()) m_moveTimer.start();
+    }
+
     if (!m_iconShader || !m_cityIconTexture || !m_fortifiedCityIconTexture) {
         return;
     }
@@ -1510,14 +2250,14 @@ void GameMapWidget::renderCityIcons()
                 Territory territory = m_graph->getTerritory(territoryName);
                 if (!territory.name.isEmpty()) {
                     CityInfo info;
-                    info.centroid = territory.centroid;
+                    info.centroid = cityAnchor(territory);   // on the map's printed city dot
                     // Check if city is fortified and/or marked for destruction
                     City *city = dynamic_cast<City*>(building);
                     info.isFortified = (city && city->isFortified());
                     info.isMarkedForDestruction = (city && city->isMarkedForDestruction());
                     // Scale based on sqrt of area ratio (clamped to reasonable range)
                     float areaRatio = static_cast<float>(territory.area) / referenceArea;
-                    info.scale = qBound(0.75f, qSqrt(areaRatio), 2.0f);
+                    info.scale = CITY_SCALE * qBound(0.75f, qSqrt(areaRatio), 2.0f);
                     info.owner = player;  // Track the owner
                     cities.append(info);
                 }
@@ -1543,6 +2283,15 @@ void GameMapWidget::renderCityIcons()
     for (const CityInfo &city : cities) {
         // Scale icon size based on territory area
         float scaledIconSize = m_iconSize * city.scale;
+
+        if (voxels) {
+            VoxelPieceKind kind = city.isMarkedForDestruction ? VoxelPieceKind::BurningCity
+                                : city.isFortified            ? VoxelPieceKind::WalledCity
+                                                              : VoxelPieceKind::City;
+            queueVoxel(kind, city.centroid, scaledIconSize, city.owner);
+            continue;
+        }
+
         float halfIconW = scaledIconSize / 2.0f;
         float halfIconH = scaledIconSize / 2.0f;
 
@@ -1603,6 +2352,15 @@ void GameMapWidget::renderCityIcons()
         m_iconVao.release();
     }
 
+    // Where each galley stands (by serial number), for the pieces aboard to stand on its deck:
+    // its base on the map, the size of one of its voxels in map pixels, and its heading.
+    struct GalleyDeck {
+        QPointF base;
+        float voxel;
+        float yawDegrees;
+    };
+    QHash<QString, GalleyDeck> galleyDecks;
+
     // === Render Galleys ===
     if (m_galleyIconTextures[0]) {
         // Helper to convert player ID to color index
@@ -1649,7 +2407,9 @@ void GameMapWidget::renderCityIcons()
                 }
 
                 float areaRatio = static_cast<float>(territory.area) / referenceArea;
-                float scale = qBound(0.75f, qSqrt(areaRatio), 2.0f);
+                // Galleys carry the troops, so draw them well above the size of other pieces.
+                constexpr float GALLEY_SCALE = 1.8f;
+                float scale = GALLEY_SCALE * qBound(0.75f, qSqrt(areaRatio), 2.0f);
 
                 galleyInfos.append({galley, basePos, scale, playerIdx, player});
             }
@@ -1668,6 +2428,7 @@ void GameMapWidget::renderCityIcons()
         }
 
         // Third pass: render with offsets for overlapping galleys
+        QSet<const GamePiece*> galleysShown;
         for (auto it = positionGroups.begin(); it != positionGroups.end(); ++it) {
             const QList<int> &indices = it.value();
             int groupSize = indices.size();
@@ -1687,6 +2448,22 @@ void GameMapWidget::renderCityIcons()
                     float startOffset = -totalWidth / 2.0f;
                     galleyPos.setX(galleyPos.x() + startOffset + j * offsetSpacing);
                     galleyPos.setY(galleyPos.y() + (j % 2 == 0 ? -8 : 8));
+                }
+
+                // A galley whose spot has changed sails there rather than jumping.
+                float galleyYaw = VoxelPieces::yawDegrees(VoxelPieceKind::Galley);
+                sailGalley(info.galley, &galleyPos, &galleyYaw);
+                galleysShown.insert(info.galley);
+
+                if (voxels) {
+                    // Stand the hull a little below the icon centre so the sail lands where the icon was.
+                    galleyDecks.insert(info.galley->getSerialNumber(),
+                                       {galleyPos + QPointF(0.0, scaledIconSize * 0.15f),
+                                        scaledIconSize / VoxelPieceRenderer::unitsPerIcon(VoxelPieceKind::Galley),
+                                        galleyYaw});
+                    queueVoxel(VoxelPieceKind::Galley, galleyPos + QPointF(0.0, scaledIconSize * 0.15f),
+                               scaledIconSize, info.owner, info.galley, galleyYaw);
+                    continue;
                 }
 
                 // Convert position to NDC
@@ -1729,6 +2506,17 @@ void GameMapWidget::renderCityIcons()
                 m_iconVao.release();
             }
         }
+
+        // Forget galleys no longer on the map (sunk, or a new game).
+        for (auto it = m_galleyShownPos.begin(); it != m_galleyShownPos.end();) {
+            if (!galleysShown.contains(it.key())) {
+                m_galleySails.remove(it.key());
+                it = m_galleyShownPos.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (!m_galleySails.isEmpty() && !m_moveTimer.isActive()) m_moveTimer.start();
     }
 
     // === Render Units (Caesars, Generals, Infantry, Cavalry, Catapults) with Poisson disc distribution ===
@@ -1743,6 +2531,7 @@ void GameMapWidget::renderCityIcons()
             Player *owner;     // Player who owns this unit
         };
         QMap<QString, QList<UnitInfo>> unitsByTerritory;
+        QMap<QString, QList<UnitInfo>> aboard;   // pieces on a galley, by its serial number
 
         // Helper to convert player ID to color index
         auto playerToColorIndex = [](QChar playerId) -> int {
@@ -1763,7 +2552,10 @@ void GameMapWidget::renderCityIcons()
 
             // Collect caesars
             for (CaesarPiece *caesar : player->getCaesars()) {
-                if (caesar->isOnGalley()) continue;
+                if (caesar->isOnGalley()) {
+                    aboard[caesar->getOnGalley()].append({caesar, 0, colorIdx, player});
+                    continue;
+                }
                 QString territory = caesar->getTerritoryName();
                 if (!territory.isEmpty()) {
                     unitsByTerritory[territory].append({caesar, 0, colorIdx, player});
@@ -1771,7 +2563,10 @@ void GameMapWidget::renderCityIcons()
             }
             // Collect generals
             for (GeneralPiece *general : player->getGenerals()) {
-                if (general->isOnGalley()) continue;
+                if (general->isOnGalley()) {
+                    aboard[general->getOnGalley()].append({general, 1, colorIdx, player});
+                    continue;
+                }
                 QString territory = general->getTerritoryName();
                 if (!territory.isEmpty()) {
                     unitsByTerritory[territory].append({general, 1, colorIdx, player});
@@ -1779,7 +2574,10 @@ void GameMapWidget::renderCityIcons()
             }
             // Collect infantry
             for (InfantryPiece *infantry : player->getInfantry()) {
-                if (infantry->isOnGalley()) continue;
+                if (infantry->isOnGalley()) {
+                    aboard[infantry->getOnGalley()].append({infantry, 2, colorIdx, player});
+                    continue;
+                }
                 QString territory = infantry->getTerritoryName();
                 if (!territory.isEmpty()) {
                     unitsByTerritory[territory].append({infantry, 2, colorIdx, player});
@@ -1787,7 +2585,10 @@ void GameMapWidget::renderCityIcons()
             }
             // Collect cavalry
             for (CavalryPiece *cavalry : player->getCavalry()) {
-                if (cavalry->isOnGalley()) continue;
+                if (cavalry->isOnGalley()) {
+                    aboard[cavalry->getOnGalley()].append({cavalry, 3, colorIdx, player});
+                    continue;
+                }
                 QString territory = cavalry->getTerritoryName();
                 if (!territory.isEmpty()) {
                     unitsByTerritory[territory].append({cavalry, 3, colorIdx, player});
@@ -1795,7 +2596,10 @@ void GameMapWidget::renderCityIcons()
             }
             // Collect catapults
             for (CatapultPiece *catapult : player->getCatapults()) {
-                if (catapult->isOnGalley()) continue;
+                if (catapult->isOnGalley()) {
+                    aboard[catapult->getOnGalley()].append({catapult, 4, colorIdx, player});
+                    continue;
+                }
                 QString territory = catapult->getTerritoryName();
                 if (!territory.isEmpty()) {
                     unitsByTerritory[territory].append({catapult, 4, colorIdx, player});
@@ -1803,7 +2607,19 @@ void GameMapWidget::renderCityIcons()
             }
         }
 
-        // Render units with distributed positions
+        // Work out where every unit stands and faces before drawing any, so pieces that
+        // have just changed territory can be found and walked there together.
+        struct UnitDraw {
+            UnitInfo unit;
+            QString territory;
+            QPointF pos;     // its spot in its territory
+            float size;      // icon size, map pixels
+            float facing;    // degrees, NaN = the usual turn
+            float lift = 0.0f;   // map pixels above the ground (on a galley's deck)
+            bool disputed = false;   // its territory holds more than one player's pieces
+        };
+        QVector<UnitDraw> draws;
+        m_anyDisputed = false;
         for (auto it = unitsByTerritory.begin(); it != unitsByTerritory.end(); ++it) {
             const QString &territoryName = it.key();
             const QList<UnitInfo> &units = it.value();
@@ -1822,44 +2638,159 @@ void GameMapWidget::renderCityIcons()
             for (Player *player : m_players) {
                 City *city = player->getCityAtTerritory(territoryName);
                 if (city) {
-                    // City found - use territory centroid and exclude area around it
-                    cityPos = territory.centroid;
-                    // Exclusion radius is half the scaled city icon size (just the city itself)
-                    float cityScale = qBound(0.85f, qSqrt(areaRatio), 1.5f);
-                    cityExclusionRadius = (m_iconSize * cityScale) * 0.5f;  // Half the city icon size
+                    // City found - it stands on the printed city dot; keep units clear of it
+                    cityPos = cityAnchor(territory);
+                    // Keep units clear of the city as it is drawn (same scale as the city pass above)
+                    float cityScale = CITY_SCALE * qBound(0.75f, qSqrt(areaRatio), 2.0f);
+                    cityExclusionRadius = (m_iconSize * cityScale) * 0.6f;
                     break;
                 }
             }
 
-            // Use Poisson disc sampling to distribute units within territory bounds
-            // Seed with territory ID for deterministic positioning
-            // Use base icon size for spacing to keep it consistent across territories
-            float minDistance = m_iconSize * 0.5f;  // Consistent spacing regardless of territory size
-            QList<QPointF> positions = poissonDiscSample(territory.centroid, units.size(), minDistance,
-                                                          territory.id, m_indexImage, territory.id,
-                                                          cityPos, cityExclusionRadius);
+            // Spread the units evenly over the whole territory (one position per unit)
+            QList<QPointF> positions = spreadPositions(territory, units.size(), cityPos,
+                                                       cityExclusionRadius, scaledIconSize);
 
-            // Render each unit at its distributed position
+            // Opposing armies in one territory face off: the attackers stand on the side
+            // they came in from, backs to that territory, facing the defenders opposite.
+            QVector<float> facing(units.size(), std::numeric_limits<float>::quiet_NaN());
+            if (voxels) {
+                QVector<GamePiece*> pieces;
+                QVector<Player*> owners;
+                for (const UnitInfo &u : units) {
+                    pieces << u.piece;
+                    owners << u.owner;
+                }
+                arrangeBattle(territory, pieces, owners, positions, facing);
+            }
+
+            // A territory held by more than one player is in dispute: its pieces jump.
+            bool disputed = false;
+            for (const UnitInfo &u : units) disputed = disputed || u.owner != units.first().owner;
+            m_anyDisputed = m_anyDisputed || disputed;
+
             for (int i = 0; i < units.size() && i < positions.size(); ++i) {
-                const UnitInfo &unit = units[i];
-                QPointF unitPos = positions[i];
+                // Type-specific scaling: Caesar/General 20% smaller (0.8x), troops 20% larger (1.2x)
+                float typeScale = 1.0f;
+                if (units[i].unitType == 0 || units[i].unitType == 1) {
+                    typeScale = 0.8f;
+                } else if (units[i].unitType >= 2 && units[i].unitType <= 4) {
+                    typeScale = 1.2f;
+                }
+                draws.push_back({units[i], territoryName, positions[i], scaledIconSize * typeScale, facing[i], 0.0f, disputed});
+            }
+        }
+
+        // Pieces aboard a galley stand on its deck, shrunk to fit: small figures in a row
+        // along the keel either side of the mast, facing the bow. (Voxel pieces only.)
+        if (voxels) {
+            static const VoxelPieceKind aboardKinds[NUM_UNIT_TYPES] = {
+                VoxelPieceKind::Caesar, VoxelPieceKind::Centurion, VoxelPieceKind::Legionary,
+                VoxelPieceKind::Eques, VoxelPieceKind::Onager,
+            };
+            // Places along the keel and across the deck, galley voxels from its middle.
+            static const QPointF deckPlaces[] = {
+                {-9.5, 0}, {9.0, 0}, {-6.0, 0}, {5.5, 0}, {-2.8, 0}, {2.6, 0},
+                {-8.0, 1.7}, {7.5, -1.7}, {-4.5, -1.7}, {4.0, 1.7}, {-8.0, -1.7}, {7.5, 1.7},
+            };
+            const int placeCount = static_cast<int>(sizeof(deckPlaces) / sizeof(deckPlaces[0]));
+            for (auto it = aboard.cbegin(); it != aboard.cend(); ++it) {
+                const auto deck = galleyDecks.constFind(it.key());
+                if (deck == galleyDecks.constEnd()) continue;   // the galley is not on the map
+                const float a = qDegreesToRadians(deck->yawDegrees);
+                const QPointF forward(std::sin(a), std::cos(a)), left(std::cos(a), -std::sin(a));
+                const QList<UnitInfo> &riders = it.value();
+                for (int k = 0; k < riders.size(); ++k) {
+                    const QPointF place = deckPlaces[k % placeCount];
+                    const QPointF onDeck = deck->base + (forward * place.x() + left * place.y()) * deck->voxel;
+                    const VoxelPieceKind kind = aboardKinds[qBound(0, riders[k].unitType, NUM_UNIT_TYPES - 1)];
+                    const float size = VoxelPieceRenderer::unitsPerIcon(kind) * DECK_PIECE_SCALE * deck->voxel;
+                    UnitDraw d{riders[k], QStringLiteral("galley:") + it.key(),
+                               onDeck - QPointF(0.0, size * 0.25f),   // drawn with its feet 0.25 size below
+                               size, deck->yawDegrees};
+                    d.lift = DECK_HEIGHT * deck->voxel;
+                    draws.push_back(d);
+                }
+            }
+        }
+
+        // Pieces that have just changed territory walk there: they gather round their
+        // leader, march as a group, then spread out to their spots.
+        QVector<PieceSpot> spots;
+        spots.reserve(draws.size());
+        for (const UnitDraw &d : draws) {
+            spots.push_back({d.unit.piece, d.unit.owner, d.territory, d.pos, d.size,
+                             d.unit.unitType == 0 || d.unit.unitType == 1, d.lift,
+                             d.territory.startsWith(QLatin1String("galley:"))});
+        }
+        updatePieceMoves(spots);
+
+        // Draw each unit where it stands (or has walked to so far)
+        for (const UnitDraw &d : draws) {
+            {
+                const UnitInfo &unit = d.unit;
+                QPointF unitPos = d.pos;
+                float facingNow = d.facing;
+                float sizeNow = d.size;
+                float liftNow = d.lift;
+                const bool walking = movingPiece(unit.piece, &unitPos, &facingNow, &sizeNow, &liftNow);
+
+                // Pieces in a disputed territory jump about to draw the eye to it. Each has its
+                // own rhythm, every hop its own height, and each hop goes at an angle: off to a
+                // new spot near home, twisting as it goes. All of it hashed from the piece and
+                // the hop's number, so it is chaotic but steady from frame to frame.
+                float hop = 0.0f;
+                float twist = 0.0f;
+                float brandish = -1.0f;   // and they wave their arms at the enemy
+                if (d.disputed && !walking) {
+                    const quint64 seed = static_cast<quint64>(reinterpret_cast<quintptr>(unit.piece));
+                    auto rnd = [seed](qint64 n, quint64 k) {   // 0..1
+                        quint64 h = seed * 0x9E3779B97F4A7C15ull ^ static_cast<quint64>(n) * 0xBF58476D1CE4E5B9ull
+                                    ^ k * 0x94D049BB133111EBull;
+                        h ^= h >> 31; h *= 0xD6E8FEB86659FD93ull; h ^= h >> 32;
+                        return static_cast<double>(h & 0xFFFFFF) / 0x1000000;
+                    };
+                    const double period = DISPUTE_HOP_PERIOD_MIN + (DISPUTE_HOP_PERIOD_MAX - DISPUTE_HOP_PERIOD_MIN) * rnd(-1, 0);
+                    const double s = m_moveClock.elapsed() / 1000.0 / period + rnd(-1, 1);
+                    const qint64 n = static_cast<qint64>(std::floor(s));
+                    const double u = s - n;   // 0..1 through this hop
+                    const double height = DISPUTE_HOP_HEIGHT * sizeNow * (0.5 + rnd(n, 2));
+                    hop = static_cast<float>(height * 4.0 * u * (1.0 - u));   // up and down again
+                    auto landing = [&](qint64 k) {   // where hop k lands, about the piece's spot
+                        const double a = 2.0 * M_PI * rnd(k, 3);
+                        const double r = DISPUTE_HOP_WANDER * sizeNow * std::sqrt(rnd(k, 4));
+                        return QPointF(r * std::cos(a), r * std::sin(a));
+                    };
+                    const QPointF from = landing(n), to = landing(n + 1);
+                    unitPos += from + (to - from) * u;
+                    auto turn = [&](qint64 k) { return DISPUTE_HOP_TWIST * (2.0 * rnd(k, 5) - 1.0); };
+                    twist = static_cast<float>(turn(n) + (turn(n + 1) - turn(n)) * u);
+                    brandish = static_cast<float>(m_moveClock.elapsed() / 1000.0 + 10.0 * rnd(-1, 6));
+                }
 
                 // Get the player-colored texture for this unit
                 QOpenGLTexture *texture = m_unitIconTextures[unit.unitType][unit.playerIndex];
                 if (!texture) continue;
+                const float finalIconSize = sizeNow;
 
-                // Apply type-specific scaling
-                // Caesar/General: 20% smaller (0.8x), Troops: 20% larger (1.2x)
-                float typeScale = 1.0f;
-                if (unit.unitType == 0 || unit.unitType == 1) {
-                    // Caesar or General
-                    typeScale = 0.8f;
-                } else if (unit.unitType >= 2 && unit.unitType <= 4) {
-                    // Infantry, Cavalry, or Catapult
-                    typeScale = 1.2f;
+                if (voxels) {
+                    // Unit type order matches m_unitIconTextures: Caesar, General, Infantry, Cavalry, Catapult
+                    static const VoxelPieceKind unitKinds[NUM_UNIT_TYPES] = {
+                        VoxelPieceKind::Caesar, VoxelPieceKind::Centurion, VoxelPieceKind::Legionary,
+                        VoxelPieceKind::Eques, VoxelPieceKind::Onager,
+                    };
+                    const VoxelPieceKind kind = unitKinds[qBound(0, unit.unitType, NUM_UNIT_TYPES - 1)];
+                    if (twist != 0.0f)   // a jumping piece twists about its facing
+                        facingNow = (std::isnan(facingNow) ? VoxelPieces::yawDegrees(kind) : facingNow) + twist;
+                    // The icon is centred on the point; a figure stands on it, so move its feet
+                    // down a little to keep the body where the icon was.
+                    queueVoxel(kind,
+                               unitPos + QPointF(0.0, finalIconSize * 0.25f), finalIconSize, unit.owner, unit.piece,
+                               facingNow, liftNow, hop, brandish);
+                    continue;
                 }
-                float finalIconSize = scaledIconSize * typeScale;
 
+                unitPos.ry() -= hop;   // flat icons jump straight up the screen
                 float halfIconW = finalIconSize / 2.0f;
                 float halfIconH = finalIconSize / 2.0f;
 
@@ -2048,6 +2979,11 @@ void GameMapWidget::paintGL()
 
     glBindTexture(GL_TEXTURE_2D, 0);
     m_screenShader->release();
+
+    // ========================================================================
+    // PASS 3: 3D voxel pieces, at screen resolution on top of the map
+    // ========================================================================
+    renderVoxelPieces();
 }
 
 void GameMapWidget::updateMvpMatrix()
@@ -2200,6 +3136,7 @@ QMap<QChar, int> GameMapWidget::calculateScores() const
 
 void GameMapWidget::wheelEvent(QWheelEvent *event)
 {
+    stopViewAnimation();
     QPointF mousePos = event->position();
     QPointF normPos = widgetToNormalized(mousePos);
 
@@ -2231,6 +3168,7 @@ void GameMapWidget::wheelEvent(QWheelEvent *event)
 void GameMapWidget::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton) {
+        stopViewAnimation();
         m_momentumTimer.stop();
         m_velocity = QPointF(0, 0);
 
@@ -2321,7 +3259,7 @@ void GameMapWidget::closeEvent(QCloseEvent *event)
     msgBox.setText("Closing the map will exit the game.\n\n"
                    "All unsaved progress will be lost!\n\n"
                    "Do you want to save your game before exiting?");
-    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
     msgBox.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     msgBox.setDefaultButton(QMessageBox::Save);
 
@@ -2340,7 +3278,7 @@ void GameMapWidget::closeEvent(QCloseEvent *event)
             confirmBox.setWindowTitle("Exit Without Saving");
             confirmBox.setText("Cannot save mid-turn.\n\n"
                                "Do you still want to exit and lose your progress?");
-            confirmBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            confirmBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             confirmBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
             confirmBox.setDefaultButton(QMessageBox::No);
 
@@ -2395,10 +3333,75 @@ void GameMapWidget::onMomentumTick()
 
 void GameMapWidget::resetView()
 {
+    stopViewAnimation();
     m_zoom = 1.0f;
     m_pan = QPointF(0, 0);
     updateMvpMatrix();
     update();
+}
+
+void GameMapWidget::animateResetView(int durationMs)
+{
+    animateViewTo(QPointF(0, 0), 1.0f, durationMs);
+}
+
+QPointF GameMapWidget::currentViewCenter() const
+{
+    // Inverse of pan = -center * aspectScale * zoom
+    return QPointF(-m_pan.x() / (m_aspectScaleX * m_zoom),
+                   -m_pan.y() / (m_aspectScaleY * m_zoom));
+}
+
+void GameMapWidget::applyView(const QPointF &center, float zoom)
+{
+    m_zoom = qBound(1.0f, zoom, 20.0f);
+    m_pan.setX(-center.x() * m_aspectScaleX * m_zoom);
+    m_pan.setY(-center.y() * m_aspectScaleY * m_zoom);
+
+    float maxPanX = qMax(0.0f, m_aspectScaleX * m_zoom - 1.0f);
+    float maxPanY = qMax(0.0f, m_aspectScaleY * m_zoom - 1.0f);
+    m_pan.setX(qBound(-maxPanX, static_cast<float>(m_pan.x()), maxPanX));
+    m_pan.setY(qBound(-maxPanY, static_cast<float>(m_pan.y()), maxPanY));
+
+    updateMvpMatrix();
+    update();
+}
+
+void GameMapWidget::animateViewTo(const QPointF &center, float zoom, int durationMs)
+{
+    // Start from wherever the view is right now (even mid-animation), so a new
+    // combat interrupting the previous combat's zoom-out becomes a smooth pan.
+    stopViewAnimation();
+    m_momentumTimer.stop();
+    m_velocity = QPointF(0, 0);
+
+    m_animStartCenter = currentViewCenter();
+    m_animStartZoom = m_zoom;
+    m_animEndCenter = center;
+    m_animEndZoom = qBound(1.0f, zoom, 20.0f);
+
+    // When panning between two zoomed-in views, pull back in the middle of the move
+    // so the player can see where the camera is going. Farther pans pull back more.
+    m_animZoomDip = 0.0f;
+    QPointF delta = m_animEndCenter - m_animStartCenter;
+    float dist = qSqrt(delta.x() * delta.x() + delta.y() * delta.y());
+    float minEndZoom = qMin(m_animStartZoom, m_animEndZoom);
+    if (minEndZoom > 1.01f && dist > 0.01f) {
+        float midZoom = qMax(1.0f, minEndZoom / (1.0f + 1.5f * dist));
+        float midLog = 0.5f * (qLn(m_animStartZoom) + qLn(m_animEndZoom));
+        m_animZoomDip = qMax(0.0f, midLog - qLn(midZoom));
+        durationMs = qRound(durationMs * (1.0f + 0.5f * qMin(dist, 1.0f)));
+    }
+
+    m_viewAnimation->setDuration(qMax(1, durationMs));
+    m_viewAnimation->start();
+}
+
+void GameMapWidget::stopViewAnimation()
+{
+    if (m_viewAnimation && m_viewAnimation->state() == QAbstractAnimation::Running) {
+        m_viewAnimation->stop();
+    }
 }
 
 void GameMapWidget::setHoveredTerritoryById(int territoryId)
@@ -2424,10 +3427,18 @@ void GameMapWidget::clearHighlightedTerritory()
     update();
 }
 
-void GameMapWidget::zoomToTerritory(const QString &name)
+void GameMapWidget::zoomToTerritory(const QString &name, bool animate)
 {
     Territory territory = m_graph->getTerritory(name);
     if (territory.id == 0) return;
+
+    if (animate) {
+        float u = territory.centroid.x() / m_mapSize.width();
+        float v = territory.centroid.y() / m_mapSize.height();
+        animateViewTo(QPointF(u * 2.0f - 1.0f, 1.0f - v * 2.0f), 3.0f, 800);
+        return;
+    }
+    stopViewAnimation();
 
     // Calculate normalized position for territory centroid
     float texU = territory.centroid.x() / m_mapSize.width();
@@ -2612,13 +3623,13 @@ void GameMapWidget::saveGame()
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Game Saved");
         msgBox.setText(QString("Game saved successfully to:\n%1").arg(fileName));
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
     } else {
         QMessageBox msgBox(this);
         msgBox.setWindowTitle("Save Failed");
         msgBox.setText(QString("Failed to save game to:\n%1").arg(fileName));
-        msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
         msgBox.exec();
     }
 }
@@ -2916,7 +3927,7 @@ void GameMapWidget::loadGame()
     QMessageBox msgBox(this);
     msgBox.setWindowTitle("Game Loaded");
     msgBox.setText(QString("Game loaded successfully from:\n%1").arg(fileName));
-    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
     msgBox.exec();
 }
 
@@ -2945,7 +3956,7 @@ void GameMapWidget::showAbout()
                    "<li>Capture enemy generals and negotiate ransoms</li>"
                    "</ul>"
                    "<p>Developed with Qt C++ and OpenGL</p>");
-    msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
     msgBox.exec();
 }
 

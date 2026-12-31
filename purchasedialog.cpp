@@ -1,4 +1,5 @@
 #include "purchasedialog.h"
+#include "voxelicons.h"
 #include "building.h"
 #include "gamemapwidget.h"
 #include "mapgraph.h"
@@ -80,7 +81,7 @@ int PurchaseDialog::getCurrentPrice(int basePrice) const
 QPixmap PurchaseDialog::createIconCollage(const QString &iconPath, int count) const
 {
     // Load the base icon
-    QPixmap baseIcon(iconPath);
+    QPixmap baseIcon = VoxelIcons::pixmap(iconPath, m_player);
     if (baseIcon.isNull()) {
         return QPixmap();
     }
@@ -216,7 +217,7 @@ void PurchaseDialog::setupUI()
 
     // Infantry
     QLabel *infantryIcon = new QLabel();
-    infantryIcon->setPixmap(QPixmap(":/images/infantryIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    infantryIcon->setPixmap(VoxelIcons::pixmap(":/images/infantryIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     troopsLayout->addWidget(infantryIcon, row, 0);
     troopsLayout->addWidget(new QLabel("Infantry:"), row, 1);
     m_infantrySpinBox = new QSpinBox();
@@ -235,7 +236,7 @@ void PurchaseDialog::setupUI()
 
     // Cavalry
     QLabel *cavalryIcon = new QLabel();
-    cavalryIcon->setPixmap(QPixmap(":/images/cavalryIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    cavalryIcon->setPixmap(VoxelIcons::pixmap(":/images/cavalryIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     troopsLayout->addWidget(cavalryIcon, row, 0);
     troopsLayout->addWidget(new QLabel("Cavalry:"), row, 1);
     m_cavalrySpinBox = new QSpinBox();
@@ -254,7 +255,7 @@ void PurchaseDialog::setupUI()
 
     // Catapults
     QLabel *catapultIcon = new QLabel();
-    catapultIcon->setPixmap(QPixmap(":/images/catapultIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    catapultIcon->setPixmap(VoxelIcons::pixmap(":/images/catapultIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     troopsLayout->addWidget(catapultIcon, row, 0);
     troopsLayout->addWidget(new QLabel("Catapults:"), row, 1);
     m_catapultSpinBox = new QSpinBox();
@@ -298,7 +299,7 @@ void PurchaseDialog::setupUI()
         for (const CityPlacementOption &option : m_cityOptions) {
             // Left column: City icon + checkbox + price
             QLabel *cityIcon = new QLabel();
-            cityIcon->setPixmap(QPixmap(":/images/newCityIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            cityIcon->setPixmap(VoxelIcons::pixmap(":/images/newCityIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
             citiesLayout->addWidget(cityIcon, gridRow, 0);
 
             QCheckBox *cityCheckbox = new QCheckBox(QString("City at %1").arg(option.territoryName));
@@ -325,7 +326,7 @@ void PurchaseDialog::setupUI()
 
             // Right column: Wall icon + fortified checkbox + price
             QLabel *wallIcon = new QLabel();
-            wallIcon->setPixmap(QPixmap(":/images/wallIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            wallIcon->setPixmap(VoxelIcons::pixmap(":/images/wallIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
             citiesLayout->addWidget(wallIcon, gridRow, 4);
 
             QCheckBox *fortifiedCheckbox = new QCheckBox(QString("Fortified City at %1").arg(option.territoryName));
@@ -371,7 +372,7 @@ void PurchaseDialog::setupUI()
 
             // Right column: Wall icon + fortification checkbox + price
             QLabel *wallIcon = new QLabel();
-            wallIcon->setPixmap(QPixmap(":/images/wallIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            wallIcon->setPixmap(VoxelIcons::pixmap(":/images/wallIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
             citiesLayout->addWidget(wallIcon, gridRow, 4);
 
             QCheckBox *fortCheckbox = new QCheckBox(QString("Add walls at %1").arg(option.territoryName));
@@ -440,7 +441,7 @@ void PurchaseDialog::setupUI()
 
             // Galley icon
             QLabel *galleyIcon = new QLabel();
-            galleyIcon->setPixmap(QPixmap(":/images/galleyIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            galleyIcon->setPixmap(VoxelIcons::pixmap(":/images/galleyIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
             galleysLayout->addWidget(galleyIcon, galleyRow, 0);
 
             galleysLayout->addWidget(new QLabel(label + ":"), galleyRow, 1);
@@ -677,9 +678,9 @@ void PurchaseDialog::onPurchaseClicked()
         QLabel *iconLabel = new QLabel();
         QPixmap iconPixmap;
         if (hasDestructions) {
-            iconPixmap = QPixmap(":/images/fireCityIcon.png");
+            iconPixmap = VoxelIcons::pixmap(":/images/fireCityIcon.png", m_player);
         } else {
-            iconPixmap = QPixmap(":/images/cityIcon.png");
+            iconPixmap = VoxelIcons::pixmap(":/images/cityIcon.png", m_player);
         }
         iconLabel->setPixmap(iconPixmap.scaled(96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         iconLabel->setAlignment(Qt::AlignTop);
@@ -709,7 +710,7 @@ void PurchaseDialog::onPurchaseClicked()
             // Infantry
             if (result.infantry > 0) {
                 QLabel *infantryIcon = new QLabel();
-                infantryIcon->setPixmap(QPixmap(":/images/infantryIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                infantryIcon->setPixmap(VoxelIcons::pixmap(":/images/infantryIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 purchaseGrid->addWidget(infantryIcon, row, 0);
                 QLabel *infantryLabel = new QLabel(QString("%1 Infantry").arg(result.infantry));
                 purchaseGrid->addWidget(infantryLabel, row, 1);
@@ -719,7 +720,7 @@ void PurchaseDialog::onPurchaseClicked()
             // Cavalry
             if (result.cavalry > 0) {
                 QLabel *cavalryIcon = new QLabel();
-                cavalryIcon->setPixmap(QPixmap(":/images/cavalryIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                cavalryIcon->setPixmap(VoxelIcons::pixmap(":/images/cavalryIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 purchaseGrid->addWidget(cavalryIcon, row, 0);
                 QLabel *cavalryLabel = new QLabel(QString("%1 Cavalry").arg(result.cavalry));
                 purchaseGrid->addWidget(cavalryLabel, row, 1);
@@ -729,7 +730,7 @@ void PurchaseDialog::onPurchaseClicked()
             // Catapults
             if (result.catapults > 0) {
                 QLabel *catapultIcon = new QLabel();
-                catapultIcon->setPixmap(QPixmap(":/images/catapultIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                catapultIcon->setPixmap(VoxelIcons::pixmap(":/images/catapultIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 purchaseGrid->addWidget(catapultIcon, row, 0);
                 QLabel *catapultLabel = new QLabel(QString("%1 Catapult%2").arg(result.catapults).arg(result.catapults > 1 ? "s" : ""));
                 purchaseGrid->addWidget(catapultLabel, row, 1);
@@ -741,8 +742,8 @@ void PurchaseDialog::onPurchaseClicked()
                 QLabel *cityIcon = new QLabel();
                 if (city.fortified) {
                     // Show both city and wall icons for fortified cities
-                    QPixmap cityPixmap = QPixmap(":/images/newCityIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                    QPixmap wallPixmap = QPixmap(":/images/wallIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    QPixmap cityPixmap = VoxelIcons::pixmap(":/images/newCityIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    QPixmap wallPixmap = VoxelIcons::pixmap(":/images/wallIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation);
                     QPixmap combined(48, 24);
                     combined.fill(Qt::transparent);
                     QPainter painter(&combined);
@@ -750,7 +751,7 @@ void PurchaseDialog::onPurchaseClicked()
                     painter.drawPixmap(24, 0, wallPixmap);
                     cityIcon->setPixmap(combined);
                 } else {
-                    cityIcon->setPixmap(QPixmap(":/images/newCityIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    cityIcon->setPixmap(VoxelIcons::pixmap(":/images/newCityIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 }
                 purchaseGrid->addWidget(cityIcon, row, 0);
                 QString cityType = city.fortified ? "Fortified City" : "City";
@@ -762,7 +763,7 @@ void PurchaseDialog::onPurchaseClicked()
             // Fortifications
             for (const QString &fort : result.fortifications) {
                 QLabel *wallIcon = new QLabel();
-                wallIcon->setPixmap(QPixmap(":/images/wallIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                wallIcon->setPixmap(VoxelIcons::pixmap(":/images/wallIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 purchaseGrid->addWidget(wallIcon, row, 0);
                 QLabel *fortLabel = new QLabel(QString("Fortification at %1").arg(fort));
                 purchaseGrid->addWidget(fortLabel, row, 1);
@@ -772,7 +773,7 @@ void PurchaseDialog::onPurchaseClicked()
             // Galleys
             for (const auto &galley : result.galleys) {
                 QLabel *galleyIcon = new QLabel();
-                galleyIcon->setPixmap(QPixmap(":/images/galleyIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                galleyIcon->setPixmap(VoxelIcons::pixmap(":/images/galleyIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 purchaseGrid->addWidget(galleyIcon, row, 0);
                 QLabel *galleyLabel = new QLabel(QString("%1 Galley%2 at %3").arg(galley.count).arg(galley.count > 1 ? "s" : "").arg(galley.seaTerritoryName));
                 purchaseGrid->addWidget(galleyLabel, row, 1);
@@ -801,7 +802,7 @@ void PurchaseDialog::onPurchaseClicked()
 
             for (City *city : result.citiesToDestroy) {
                 QLabel *burnIcon = new QLabel();
-                burnIcon->setPixmap(QPixmap(":/images/fireCityIcon.png").scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                burnIcon->setPixmap(VoxelIcons::pixmap(":/images/fireCityIcon.png", m_player).scaled(24, 24, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 destroyGrid->addWidget(burnIcon, row, 0);
 
                 QString cityType = city->isFortified() ? "Walled City" : "City";

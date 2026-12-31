@@ -15,6 +15,7 @@
 #include "building.h"
 #include "aiplayer.h"
 #include "combatsimulator.h"
+#include "voxelicons.h"
 
 // Create game pieces from purchase result
 void createPiecesFromPurchase(Player *player, const PurchaseResult &result, const QString &territory)
@@ -343,7 +344,7 @@ int main(int argc, char *argv[])
         QMessageBox battleMsg;
         battleMsg.setWindowTitle("Battle Starting");
         battleMsg.setText(QString("%1\n%2%3\n\nLet the battle begin!").arg(attackerSummary).arg(defenderSummary).arg(predictionText));
-        battleMsg.setIconPixmap(QPixmap(":/images/combatIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        battleMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/combatIcon.png"));
 
         // Auto-close after delay if both players are AI
         if (attackerIsAI && defenderIsAI) {
@@ -411,7 +412,7 @@ int main(int argc, char *argv[])
         QMessageBox resultBox;
         resultBox.setWindowTitle("Battle Complete");
         resultBox.setText(resultText);
-        resultBox.setIconPixmap(QPixmap(resultIcon).scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        resultBox.setIconPixmap(VoxelIcons::dialogPixmap(resultIcon));
         QPushButton *playAgainButton = resultBox.addButton("Play Again", QMessageBox::AcceptRole);
         QPushButton *quitButton = resultBox.addButton("Quit", QMessageBox::RejectRole);
         Q_UNUSED(playAgainButton);

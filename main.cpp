@@ -26,6 +26,7 @@
 #include <QInputDialog>
 #include <QSurfaceFormat>
 #include <QDateTime>
+#include "voxelicons.h"
 
 // Home provinces by player count (from Conquest of the Empire Classic Rules)
 // Six provinces: Hispania, Italia, Macedonia, Numidia, Egyptus, Galatia
@@ -68,6 +69,8 @@ int main(int argc, char *argv[])
     QSurfaceFormat format;
     format.setVersion(3, 3);
     format.setProfile(QSurfaceFormat::CoreProfile);
+    format.setDepthBufferSize(24);  // voxel pieces are depth tested
+    format.setSamples(4);           // antialias the voxel piece edges
     QSurfaceFormat::setDefaultFormat(format);
 #endif
 
@@ -81,7 +84,7 @@ int main(int argc, char *argv[])
     startupDialog.setWindowTitle("Conquest of the Empire");
     startupDialog.setText("Welcome to Conquest of the Empire!");
     startupDialog.setInformativeText("Would you like to start a new game or load a saved game?");
-    startupDialog.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    startupDialog.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
 
     QPushButton *newGameButton = startupDialog.addButton("New Game", QMessageBox::AcceptRole);
     QPushButton *singlePlayerButton = startupDialog.addButton("Single Player", QMessageBox::AcceptRole);
@@ -237,7 +240,7 @@ int main(int argc, char *argv[])
             msgBox.setWindowTitle("Load Failed");
             msgBox.setText("Failed to load game from file.\n\n"
                            "Starting a new game instead.");
-            msgBox.setIconPixmap(QPixmap(":/images/coeIcon.png").scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
             msgBox.exec();
             loadGame = false;
         }

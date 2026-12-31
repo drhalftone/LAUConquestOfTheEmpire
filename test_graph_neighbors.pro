@@ -18,7 +18,9 @@ SOURCES += \
     mapgraph.cpp \
     gamepiece.cpp \
     player.cpp \
-    building.cpp
+    building.cpp \
+    voxelpieces.cpp \
+    voxelicons.cpp
 
 # Minimal headers
 HEADERS += \
@@ -27,6 +29,8 @@ HEADERS += \
     gamepiece.h \
     player.h \
     building.h \
+    voxelpieces.h \
+    voxelicons.h \
     common.h
 
 # Default rules for deployment.
