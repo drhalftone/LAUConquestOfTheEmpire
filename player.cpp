@@ -1,37 +1,51 @@
 #include "player.h"
+#ifdef USE_OPENGL_MAP
+#include "gamemapwidget.h"
+#else
 #include "mapwidget.h"
+#endif
+#include <QDebug>
 
-Player::Player(QChar id, const Position &homeProvince, const QString &homeProvinceName, QObject *parent)
+Player::Player(QChar id, const QString &homeProvinceName, QObject *parent, bool minimalSetup)
     : QObject(parent)
     , m_id(id)
     , m_color(getColorForPlayer(id))
-    , m_wallet(100)  // Start each player with 100 talents
-    , m_homeProvince(homeProvince)
+    , m_wallet(0)  // Start each player with 0 talents
     , m_homeProvinceName(homeProvinceName)
-    , m_hasHomeFortifiedCity(true)  // Every player starts with a fortified city
+    , m_hasHomeFortifiedCity(!minimalSetup)  // Only if not minimal setup
     , m_isMyTurn(false)  // Starts as false, first player's turn is set in main()
+    , m_isAI(false)  // Default to human player, set to true when AI is assigned
 {
+    qDebug() << "Creating Player" << m_id << "with home province:" << m_homeProvinceName;
+
+    // TEMPORARY: Create dummy position for Building constructor
+    // This will be removed when Building is updated to not need Position
+    Position tempPos = {0, 0};
+
     // Create Caesar at home province
-    CaesarPiece *caesar = new CaesarPiece(m_id, m_homeProvince, this);
-    caesar->setTerritoryName(m_homeProvinceName);
+    CaesarPiece *caesar = new CaesarPiece(m_id, m_homeProvinceName, this);
+    qDebug() << "  Caesar created, territory name:" << caesar->getTerritoryName();
     m_caesars.append(caesar);
+
+    // Skip the rest for minimal setup (Quick Battle mode)
+    if (minimalSetup) {
+        return;
+    }
 
     // Create 6 Generals at home province (per 1984 rules)
     for (int i = 1; i <= 6; ++i) {
-        GeneralPiece *general = new GeneralPiece(m_id, m_homeProvince, i, this);
-        general->setTerritoryName(m_homeProvinceName);
+        GeneralPiece *general = new GeneralPiece(m_id, m_homeProvinceName, i, this);
         m_generals.append(general);
     }
 
     // Create 4 Infantry at home province (per 1984 rules)
     for (int i = 1; i <= 4; ++i) {
-        InfantryPiece *infantry = new InfantryPiece(m_id, m_homeProvince, this);
-        infantry->setTerritoryName(m_homeProvinceName);
+        InfantryPiece *infantry = new InfantryPiece(m_id, m_homeProvinceName, this);
         m_infantry.append(infantry);
     }
 
     // Create fortified city at home province
-    City *homeCity = new City(m_id, m_homeProvince, m_homeProvinceName, true, this);
+    City *homeCity = new City(m_id, tempPos, m_homeProvinceName, true, this);
     m_cities.append(homeCity);
 
     // Claim the home province territory
@@ -53,7 +67,6 @@ Player::~Player()
 
     // Clean up all buildings - we own them
     qDeleteAll(m_cities);
-    qDeleteAll(m_roads);
 }
 
 QColor Player::getColorForPlayer(QChar playerId) const
@@ -63,7 +76,7 @@ QColor Player::getColorForPlayer(QChar playerId) const
         case 'B': return Qt::green;
         case 'C': return Qt::blue;
         case 'D': return Qt::yellow;
-        case 'E': return Qt::black;
+        case 'E': return QColor(128, 128, 128); // Gray (Black would be invisible)
         case 'F': return QColor(255, 165, 0); // Orange
         default: return Qt::gray;
     }
@@ -114,11 +127,6 @@ QList<Building*> Player::getAllBuildings() const
 
     // Add all cities
     for (City *building : m_cities) {
-        allBuildings.append(building);
-    }
-
-    // Add all roads
-    for (Road *building : m_roads) {
         allBuildings.append(building);
     }
 
@@ -194,14 +202,6 @@ void Player::addCity(City *city)
     }
 }
 
-void Player::addRoad(Road *road)
-{
-    if (road && road->getOwner() == m_id) {
-        m_roads.append(road);
-        emit buildingAdded(road);
-    }
-}
-
 // ========== Remove Pieces ==========
 
 bool Player::removeCaesar(CaesarPiece *piece)
@@ -273,15 +273,6 @@ bool Player::removeCity(City *city)
 {
     if (m_cities.removeOne(city)) {
         emit buildingRemoved(city);
-        return true;
-    }
-    return false;
-}
-
-bool Player::removeRoad(Road *road)
-{
-    if (m_roads.removeOne(road)) {
-        emit buildingRemoved(road);
         return true;
     }
     return false;
@@ -412,13 +403,6 @@ QList<Building*> Player::getBuildingsAtTerritory(const QString &territoryName) c
         }
     }
 
-    // Check roads
-    for (Road *road : m_roads) {
-        if (road->getTerritoryName() == territoryName) {
-            buildings.append(road);
-        }
-    }
-
     return buildings;
 }
 
@@ -433,17 +417,6 @@ QList<City*> Player::getCitiesAtTerritory(const QString &territoryName) const
     return cities;
 }
 
-QList<Road*> Player::getRoadsAtTerritory(const QString &territoryName) const
-{
-    QList<Road*> roads;
-    for (Road *road : m_roads) {
-        if (road->getTerritoryName() == territoryName) {
-            roads.append(road);
-        }
-    }
-    return roads;
-}
-
 City* Player::getCityAtTerritory(const QString &territoryName) const
 {
     for (City *city : m_cities) {
@@ -454,84 +427,10 @@ City* Player::getCityAtTerritory(const QString &territoryName) const
     return nullptr;  // No city found
 }
 
-// ========== Query Pieces by Position ==========
-
-QList<GamePiece*> Player::getPiecesAtPosition(const Position &pos) const
-{
-    QList<GamePiece*> pieces;
-
-    // Check all piece types
-    for (CaesarPiece *piece : m_caesars) {
-        if (piece->getPosition() == pos) {
-            pieces.append(piece);
-        }
-    }
-
-    for (GeneralPiece *piece : m_generals) {
-        if (piece->getPosition() == pos) {
-            pieces.append(piece);
-        }
-    }
-
-    for (InfantryPiece *piece : m_infantry) {
-        if (piece->getPosition() == pos) {
-            pieces.append(piece);
-        }
-    }
-
-    for (CavalryPiece *piece : m_cavalry) {
-        if (piece->getPosition() == pos) {
-            pieces.append(piece);
-        }
-    }
-
-    for (CatapultPiece *piece : m_catapults) {
-        if (piece->getPosition() == pos) {
-            pieces.append(piece);
-        }
-    }
-
-    for (GalleyPiece *piece : m_galleys) {
-        if (piece->getPosition() == pos) {
-            pieces.append(piece);
-        }
-    }
-
-    return pieces;
-}
-
-// ========== Query Buildings by Position ==========
-
-QList<Building*> Player::getBuildingsAtPosition(const Position &pos) const
-{
-    QList<Building*> buildings;
-
-    // Check cities
-    for (City *city : m_cities) {
-        if (city->getPosition() == pos) {
-            buildings.append(city);
-        }
-    }
-
-    // Check roads
-    for (Road *road : m_roads) {
-        if (road->getPosition() == pos) {
-            buildings.append(road);
-        }
-    }
-
-    return buildings;
-}
-
-City* Player::getCityAtPosition(const Position &pos) const
-{
-    for (City *city : m_cities) {
-        if (city->getPosition() == pos) {
-            return city;  // Return first city found
-        }
-    }
-    return nullptr;  // No city found
-}
+// Note: Position-based query methods removed - use territory-based versions instead:
+// - getPiecesAtTerritory()
+// - getBuildingsAtTerritory()
+// - getCityAtTerritory()
 
 // ========== Count Methods ==========
 
@@ -543,12 +442,36 @@ int Player::getTotalPieceCount() const
 
 int Player::getTotalBuildingCount() const
 {
-    return m_cities.size() + m_roads.size();
+    return m_cities.size();
 }
 
 int Player::getPieceCountAtTerritory(const QString &territoryName) const
 {
     return getPiecesAtTerritory(territoryName).size();
+}
+
+GamePiece* Player::getPieceByUniqueId(int uniqueId) const
+{
+    // Search through all piece types
+    for (InfantryPiece *piece : m_infantry) {
+        if (piece->getUniqueId() == uniqueId) return piece;
+    }
+    for (CavalryPiece *piece : m_cavalry) {
+        if (piece->getUniqueId() == uniqueId) return piece;
+    }
+    for (CatapultPiece *piece : m_catapults) {
+        if (piece->getUniqueId() == uniqueId) return piece;
+    }
+    for (GalleyPiece *piece : m_galleys) {
+        if (piece->getUniqueId() == uniqueId) return piece;
+    }
+    for (GeneralPiece *piece : m_generals) {
+        if (piece->getUniqueId() == uniqueId) return piece;
+    }
+    for (CaesarPiece *piece : m_caesars) {
+        if (piece->getUniqueId() == uniqueId) return piece;
+    }
+    return nullptr;
 }
 
 int Player::getBuildingCountAtTerritory(const QString &territoryName) const
@@ -633,13 +556,83 @@ void Player::clearAllTerritories()
     emit territoriesCleared();
 }
 
+void Player::clearAllPiecesAndBuildings()
+{
+    // Delete and clear all pieces
+    qDeleteAll(m_caesars);
+    m_caesars.clear();
+    qDeleteAll(m_generals);
+    m_generals.clear();
+    qDeleteAll(m_capturedGenerals);
+    m_capturedGenerals.clear();
+    qDeleteAll(m_infantry);
+    m_infantry.clear();
+    qDeleteAll(m_cavalry);
+    m_cavalry.clear();
+    qDeleteAll(m_catapults);
+    m_catapults.clear();
+    qDeleteAll(m_galleys);
+    m_galleys.clear();
+
+    // Delete and clear all buildings
+    qDeleteAll(m_cities);
+    m_cities.clear();
+}
+
 // ========== Turn Management ==========
 
-void Player::startTurn()
+void Player::startTurn(bool resetMoves)
 {
     m_isMyTurn = true;
 
-    // Reset movement for all pieces to their default values
+    if (resetMoves) {
+        // Reset movement for all pieces to their default values
+        // Caesars: 2 moves
+        for (CaesarPiece *piece : m_caesars) {
+            piece->setMovesRemaining(2);
+        }
+
+        // Generals: 2 moves
+        for (GeneralPiece *piece : m_generals) {
+            piece->setMovesRemaining(2);
+        }
+
+        // Infantry: 1 move
+        for (InfantryPiece *piece : m_infantry) {
+            piece->setMovesRemaining(1);
+        }
+
+        // Cavalry: 2 moves
+        for (CavalryPiece *piece : m_cavalry) {
+            piece->setMovesRemaining(2);
+        }
+
+        // Catapults: 1 move
+        for (CatapultPiece *piece : m_catapults) {
+            piece->setMovesRemaining(1);
+        }
+
+        // Galleys: 2 moves, and reset transport flag
+        for (GalleyPiece *piece : m_galleys) {
+            piece->setMovesRemaining(2);
+            piece->resetTransportFlag();
+            // Clear any leader aboard from previous turn (they should have disembarked)
+            piece->setLeaderAboard(0);
+        }
+    }
+
+    emit turnStarted();
+}
+
+void Player::endTurn()
+{
+    m_isMyTurn = false;
+
+    // Reset movement for all pieces to their default values at end of turn
+    // This ensures pieces always show full moves when it's not their turn,
+    // which makes threat assessment calculations work correctly
+    // (startTurn will also reset, but this keeps state clean between turns)
+
     // Caesars: 2 moves
     for (CaesarPiece *piece : m_caesars) {
         piece->setMovesRemaining(2);
@@ -670,13 +663,6 @@ void Player::startTurn()
         piece->setMovesRemaining(2);
     }
 
-    emit turnStarted();
-}
-
-void Player::endTurn()
-{
-    m_isMyTurn = false;
-    // Future: Could add end-of-turn logic here (cleanup, etc.)
     emit turnEnded();
 }
 
@@ -690,15 +676,10 @@ int Player::collectTaxes(MapWidget *mapWidget)
 
     // Iterate through all owned territories and sum their tax values
     for (const QString &territoryName : m_ownedTerritories) {
-        // Find the territory on the map and get its value
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 12; ++col) {
-                if (mapWidget->getTerritoryNameAt(row, col) == territoryName) {
-                    int territoryValue = mapWidget->getTerritoryValueAt(row, col);
-                    totalTaxes += territoryValue;
-                    break; // Found the territory, move to next one
-                }
-            }
+        // Use MapGraph to get territory value (works for both grid and OpenGL maps)
+        if (mapWidget->getGraph()) {
+            int territoryValue = mapWidget->getGraph()->getValue(territoryName);
+            totalTaxes += territoryValue;
         }
     }
 
@@ -712,4 +693,26 @@ int Player::collectTaxes(MapWidget *mapWidget)
     }
 
     return totalTaxes;
+}
+
+int Player::calculateIncome(MapWidget *mapWidget) const
+{
+    if (!mapWidget) {
+        return 0;
+    }
+
+    int totalIncome = 0;
+
+    // Sum territory values using MapGraph (works for both grid and OpenGL maps)
+    for (const QString &territoryName : m_ownedTerritories) {
+        if (mapWidget->getGraph()) {
+            int territoryValue = mapWidget->getGraph()->getValue(territoryName);
+            totalIncome += territoryValue;
+        }
+    }
+
+    // Add 5 talents for each city owned
+    totalIncome += m_cities.size() * 5;
+
+    return totalIncome;
 }

@@ -1,34 +1,65 @@
 #include "combatdialog.h"
+#include "voxelicons.h"
+#include "aiplayer.h"
+#include "gamelog.h"
 #include <QDebug>
 #include <QMessageBox>
+#include <QSet>
+#include <QTimer>
 #include <cstdlib>  // for rand()
 
 CombatDialog::CombatDialog(Player *attackingPlayer,
                            Player *defendingPlayer,
-                           const Position &combatPosition,
+                           const QString &combatTerritoryName,
                            MapWidget *mapWidget,
                            QWidget *parent)
     : QDialog(parent)
     , m_attackingPlayer(attackingPlayer)
     , m_defendingPlayer(defendingPlayer)
-    , m_combatPosition(combatPosition)
+    , m_combatTerritoryName(combatTerritoryName)
     , m_mapWidget(mapWidget)
     , m_selectedTarget(nullptr)
     , m_isAttackersTurn(true)
     , m_retreatButton(nullptr)
     , m_attackingHeader(nullptr)
     , m_defendingHeader(nullptr)
-    , m_dieWidget(nullptr)
+    , m_combatResult(CombatResult::DefenderWins)  // Default to defender wins
+    , m_rollingDie(nullptr)
+    , m_pendingGalleyButton(nullptr)
 {
-    setWindowTitle("Combat Resolution");
+    setWindowTitle(QString("Combat Resolution - %1").arg(combatTerritoryName));
 
-    // Create rolling die widget
-    m_dieWidget = new LAURollingDieWidget(1, this);
-    connect(m_dieWidget, &LAURollingDieWidget::rollComplete, this, &CombatDialog::onRollComplete);
+    // Create rolling die widget early - needed before buttons are created
+    m_rollingDie = new LAURollingDieWidget(1, this);
+    m_rollingDie->hide();
+    connect(m_rollingDie, &LAURollingDieWidget::rollComplete, this, &CombatDialog::onRollComplete);
 
-    // Get all pieces at combat position
-    m_attackingPieces = m_attackingPlayer->getPiecesAtPosition(combatPosition);
-    m_defendingPieces = m_defendingPlayer->getPiecesAtPosition(combatPosition);
+    // Get all pieces at combat territory
+    m_attackingPieces = m_attackingPlayer->getPiecesAtTerritory(combatTerritoryName);
+    m_defendingPieces = m_defendingPlayer->getPiecesAtTerritory(combatTerritoryName);
+
+    // For LAND combat, remove beached galleys - per rules:
+    // "Galleys on shore which brought land units into a province never count for land combat purposes"
+    bool isLandCombat = !m_mapWidget->getGraph()->isSeaTerritory(combatTerritoryName);
+    if (isLandCombat) {
+        // Filter out galleys from attacking pieces
+        QList<GamePiece*> filteredAttacking;
+        for (GamePiece *piece : m_attackingPieces) {
+            if (piece->getType() != GamePiece::Type::Galley) {
+                filteredAttacking.append(piece);
+            }
+        }
+        m_attackingPieces = filteredAttacking;
+
+        // Filter out galleys from defending pieces
+        QList<GamePiece*> filteredDefending;
+        for (GamePiece *piece : m_defendingPieces) {
+            if (piece->getType() != GamePiece::Type::Galley) {
+                filteredDefending.append(piece);
+            }
+        }
+        m_defendingPieces = filteredDefending;
+    }
 
     // Check if defender has any troops (not just leaders)
     bool defenderHasTroops = false;
@@ -54,6 +85,11 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
         }
     }
 
+    // Log combat start
+    GAME_LOG.logCombatStart(combatTerritoryName,
+                            QString("Player %1").arg(attackingPlayer->getId()),
+                            QString("Player %1").arg(defendingPlayer->getId()));
+
     // If defender has no troops (only leaders), attacker wins automatically
     if (!defenderHasTroops && attackerHasTroops) {
         qDebug() << "Defender has no troops - attacker wins automatically";
@@ -61,10 +97,20 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
         // Call checkCombatEnd immediately which will handle the victory
         // We'll do this after the dialog is set up, so create a minimal dialog first
         QVBoxLayout *tempLayout = new QVBoxLayout(this);
+
+        // Add victory icon and message in horizontal layout
+        QHBoxLayout *messageLayout = new QHBoxLayout();
+        QLabel *iconLabel = new QLabel();
+        iconLabel->setPixmap(VoxelIcons::dialogPixmap(":/images/victoryIcon.png"));
+        iconLabel->setAlignment(Qt::AlignCenter);
+        messageLayout->addWidget(iconLabel);
+
         QLabel *messageLabel = new QLabel("Defender has no troops to defend with!\n\nAttacker wins by default!");
         messageLabel->setAlignment(Qt::AlignCenter);
         messageLabel->setStyleSheet("font-size: 14pt; padding: 20px;");
-        tempLayout->addWidget(messageLabel);
+        messageLayout->addWidget(messageLabel);
+
+        tempLayout->addLayout(messageLayout);
 
         QPushButton *okButton = new QPushButton("Continue");
         connect(okButton, &QPushButton::clicked, [this]() {
@@ -72,6 +118,11 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
             checkCombatEnd();
         });
         tempLayout->addWidget(okButton);
+
+        // Auto-click for AI players
+        if (m_attackingPlayer->isAI() || m_defendingPlayer->isAI()) {
+            QTimer::singleShot(1000, okButton, &QPushButton::click);
+        }
 
         return;  // Skip normal combat dialog setup
     }
@@ -81,10 +132,20 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
         qDebug() << "Attacker has no troops - defender wins automatically";
 
         QVBoxLayout *tempLayout = new QVBoxLayout(this);
+
+        // Add victory icon and message in horizontal layout
+        QHBoxLayout *messageLayout = new QHBoxLayout();
+        QLabel *iconLabel = new QLabel();
+        iconLabel->setPixmap(VoxelIcons::dialogPixmap(":/images/victoryIcon.png"));
+        iconLabel->setAlignment(Qt::AlignCenter);
+        messageLayout->addWidget(iconLabel);
+
         QLabel *messageLabel = new QLabel("Attacker has no troops!\n\nDefender wins by default!");
         messageLabel->setAlignment(Qt::AlignCenter);
         messageLabel->setStyleSheet("font-size: 14pt; padding: 20px;");
-        tempLayout->addWidget(messageLabel);
+        messageLayout->addWidget(messageLabel);
+
+        tempLayout->addLayout(messageLayout);
 
         QPushButton *okButton = new QPushButton("Continue");
         connect(okButton, &QPushButton::clicked, [this]() {
@@ -92,6 +153,11 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
             checkCombatEnd();
         });
         tempLayout->addWidget(okButton);
+
+        // Auto-click for AI players
+        if (m_attackingPlayer->isAI() || m_defendingPlayer->isAI()) {
+            QTimer::singleShot(1000, okButton, &QPushButton::click);
+        }
 
         return;  // Skip normal combat dialog setup
     }
@@ -131,6 +197,14 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
     connect(m_retreatButton, &QPushButton::clicked, this, &CombatDialog::onRetreatClicked);
     buttonLayout->addWidget(m_retreatButton);
 
+    // Disable retreat button in naval combat
+    if (m_mapWidget && m_mapWidget->getGraph()) {
+        if (m_mapWidget->getGraph()->isSeaTerritory(m_combatTerritoryName)) {
+            m_retreatButton->setEnabled(false);
+            m_retreatButton->setToolTip("Retreats are not allowed in naval combat");
+        }
+    }
+
     mainLayout->addLayout(buttonLayout);
 
     // Update advantage display
@@ -139,6 +213,138 @@ CombatDialog::CombatDialog(Player *attackingPlayer,
     // Initialize button states - only defender's troops are clickable
     setAttackingButtonsEnabled(false);  // Disable attacker's troops (not used in combat)
     setDefendingButtonsEnabled(true);   // Enable defender's troops for attacker to target
+
+    // Zoom map to combat territory
+    m_mapWidget->zoomToTerritory(m_combatTerritoryName);
+}
+
+void CombatDialog::showCombatResult(const QString &title, const QString &message)
+{
+    QMessageBox msgBox(this);
+    msgBox.setWindowTitle(title);
+    msgBox.setText(message);
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/combatIcon.png"));
+
+    // Auto-close after delay if both players are AI
+    if (m_attackerIsAI && m_defenderIsAI) {
+        QTimer::singleShot(1500, &msgBox, &QMessageBox::accept);
+    }
+
+    msgBox.exec();
+}
+
+void CombatDialog::setupAIMode(bool attackerIsAI, bool defenderIsAI, int delayMs)
+{
+    m_attackerIsAI = attackerIsAI;
+    m_defenderIsAI = defenderIsAI;
+    m_aiDelayMs = delayMs;
+
+    // If attacker is AI, start the first move after a delay
+    // (Attacker goes first, targeting defender's troops)
+    if (m_attackerIsAI) {
+        QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::makeAIMove);
+    }
+}
+
+void CombatDialog::setupAIPlayers(AIPlayer *attackerAI, AIPlayer *defenderAI)
+{
+    m_attackerAI = attackerAI;
+    m_defenderAI = defenderAI;
+
+    // Set flags based on whether AIPlayer instances are provided
+    m_attackerIsAI = (attackerAI != nullptr);
+    m_defenderIsAI = (defenderAI != nullptr);
+
+    // Use delay from AIPlayer if available, otherwise default
+    if (attackerAI) {
+        m_aiDelayMs = attackerAI->getAIDelayMs();
+    } else if (defenderAI) {
+        m_aiDelayMs = defenderAI->getAIDelayMs();
+    }
+
+    // If attacker is AI, start the first move after a delay
+    if (m_attackerIsAI) {
+        QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::makeAIMove);
+    }
+}
+
+void CombatDialog::makeAIMove()
+{
+    // Determine which buttons are valid targets based on whose turn it is
+    QList<QPushButton*> validTargets;
+
+    if (m_isAttackersTurn) {
+        // Attacker's turn - can target defender's troops (enabled buttons)
+        for (auto it = m_defendingTroopButtons.begin(); it != m_defendingTroopButtons.end(); ++it) {
+            if (it.key()->isEnabled()) {
+                validTargets.append(it.key());
+            }
+        }
+    } else {
+        // Defender's turn - can target attacker's troops (enabled buttons)
+        for (auto it = m_attackingTroopButtons.begin(); it != m_attackingTroopButtons.end(); ++it) {
+            if (it.key()->isEnabled()) {
+                validTargets.append(it.key());
+            }
+        }
+    }
+
+    if (validTargets.isEmpty()) {
+        qDebug() << "AI: No valid targets available";
+        return;
+    }
+
+    // Get the appropriate AIPlayer and target map
+    AIPlayer *currentAI = m_isAttackersTurn ? m_attackerAI : m_defenderAI;
+    QMap<QPushButton*, GamePiece*> &targetMap = m_isAttackersTurn ? m_defendingTroopButtons : m_attackingTroopButtons;
+
+    // Build list of target types for AIPlayer
+    QList<GamePiece::Type> targetTypes;
+    for (QPushButton *btn : validTargets) {
+        GamePiece *piece = targetMap.value(btn);
+        targetTypes.append(piece ? piece->getType() : GamePiece::Type::Infantry);
+    }
+
+    // Select target using AIPlayer if available, otherwise fallback to simple logic
+    int selectedIndex;
+    if (currentAI) {
+        selectedIndex = currentAI->selectCombatTarget(targetTypes);
+        qDebug() << "AI: Using AIPlayer for target selection";
+    } else {
+        // Fallback: prioritize catapults, otherwise random
+        QList<int> catapultIndices;
+        for (int i = 0; i < targetTypes.size(); ++i) {
+            if (targetTypes[i] == GamePiece::Type::Catapult) {
+                catapultIndices.append(i);
+            }
+        }
+
+        if (!catapultIndices.isEmpty()) {
+            selectedIndex = catapultIndices[rand() % catapultIndices.size()];
+            qDebug() << "AI: Fallback - prioritizing catapult target";
+        } else {
+            selectedIndex = rand() % validTargets.size();
+            qDebug() << "AI: Fallback - selecting random target";
+        }
+    }
+
+    // Validate index
+    if (selectedIndex < 0 || selectedIndex >= validTargets.size()) {
+        selectedIndex = 0;
+    }
+
+    QPushButton *targetButton = validTargets[selectedIndex];
+
+    // Visual feedback: highlight the button as "pressed" and keep it pressed
+    m_targetedButton = targetButton;
+    m_targetedButtonOriginalStyle = targetButton->styleSheet();
+    targetButton->setDown(true);
+    targetButton->setStyleSheet(m_targetedButtonOriginalStyle + " border: 3px solid yellow;");
+
+    // After a delay, click the button (button stays pressed until die roll completes)
+    QTimer::singleShot(500, this, [this, targetButton]() {
+        targetButton->click();
+    });
 }
 
 QWidget* CombatDialog::createAttackingSide()
@@ -152,6 +358,12 @@ QWidget* CombatDialog::createAttackingSide()
     m_attackingHeader->setAlignment(Qt::AlignCenter);
     layout->addWidget(m_attackingHeader);
 
+    // Win probability label
+    m_attackerOddsLabel = new QLabel("Win: --%");
+    m_attackerOddsLabel->setStyleSheet("font-size: 10pt; color: #006400;");
+    m_attackerOddsLabel->setAlignment(Qt::AlignCenter);
+    layout->addWidget(m_attackerOddsLabel);
+
     // Scroll area for legions
     QScrollArea *scrollArea = new QScrollArea();
     scrollArea->setWidgetResizable(true);
@@ -161,8 +373,36 @@ QWidget* CombatDialog::createAttackingSide()
     QWidget *scrollContent = new QWidget();
     QHBoxLayout *legionsLayout = new QHBoxLayout(scrollContent);
 
-    // Find all leaders (Caesar, General, Galley) with their legions
+    // First, collect all galleys and find generals/caesars on each galley
+    QList<GalleyPiece*> galleys;
+    QSet<int> leadersOnGalleys;  // Track which leaders are on galleys
+
     for (GamePiece *piece : m_attackingPieces) {
+        if (piece->getType() == GamePiece::Type::Galley) {
+            GalleyPiece *galley = static_cast<GalleyPiece*>(piece);
+            galleys.append(galley);
+        }
+    }
+
+    // Find which leaders are on galleys
+    for (GamePiece *piece : m_attackingPieces) {
+        if (piece->isOnGalley()) {
+            leadersOnGalleys.insert(piece->getUniqueId());
+        }
+    }
+
+    // Create galley widgets (with generals underneath)
+    for (GalleyPiece *galley : galleys) {
+        QWidget *galleyWidget = createGalleyWidget(galley, true);
+        legionsLayout->addWidget(galleyWidget);
+    }
+
+    // Add leaders NOT on galleys (Caesar, General)
+    for (GamePiece *piece : m_attackingPieces) {
+        if (leadersOnGalleys.contains(piece->getUniqueId())) {
+            continue;  // Skip leaders on galleys (already shown under galley)
+        }
+
         if (piece->getType() == GamePiece::Type::Caesar) {
             CaesarPiece *caesar = static_cast<CaesarPiece*>(piece);
             QGroupBox *legionGroupBox = createLegionGroupBox(caesar, caesar->getLegion(), true);
@@ -171,11 +411,6 @@ QWidget* CombatDialog::createAttackingSide()
         } else if (piece->getType() == GamePiece::Type::General) {
             GeneralPiece *general = static_cast<GeneralPiece*>(piece);
             QGroupBox *legionGroupBox = createLegionGroupBox(general, general->getLegion(), true);
-            m_attackingGroupBoxes.append(legionGroupBox);
-            legionsLayout->addWidget(legionGroupBox);
-        } else if (piece->getType() == GamePiece::Type::Galley) {
-            GalleyPiece *galley = static_cast<GalleyPiece*>(piece);
-            QGroupBox *legionGroupBox = createLegionGroupBox(galley, galley->getLegion(), true);
             m_attackingGroupBoxes.append(legionGroupBox);
             legionsLayout->addWidget(legionGroupBox);
         }
@@ -198,6 +433,12 @@ QWidget* CombatDialog::createDefendingSide()
     m_defendingHeader->setAlignment(Qt::AlignCenter);
     layout->addWidget(m_defendingHeader);
 
+    // Win probability label
+    m_defenderOddsLabel = new QLabel("Win: --%");
+    m_defenderOddsLabel->setStyleSheet("font-size: 10pt; color: #8B0000;");
+    m_defenderOddsLabel->setAlignment(Qt::AlignCenter);
+    layout->addWidget(m_defenderOddsLabel);
+
     // Scroll area for legions
     QScrollArea *scrollArea = new QScrollArea();
     scrollArea->setWidgetResizable(true);
@@ -207,10 +448,38 @@ QWidget* CombatDialog::createDefendingSide()
     QWidget *scrollContent = new QWidget();
     QHBoxLayout *legionsLayout = new QHBoxLayout(scrollContent);
 
-    // Find all leaders (Caesar, General, Galley) with their legions
+    // First, collect all galleys and find generals/caesars on each galley
+    QList<GalleyPiece*> galleys;
+    QSet<int> leadersOnGalleys;  // Track which leaders are on galleys
+
+    for (GamePiece *piece : m_defendingPieces) {
+        if (piece->getType() == GamePiece::Type::Galley) {
+            GalleyPiece *galley = static_cast<GalleyPiece*>(piece);
+            galleys.append(galley);
+        }
+    }
+
+    // Find which leaders are on galleys
+    for (GamePiece *piece : m_defendingPieces) {
+        if (piece->isOnGalley()) {
+            leadersOnGalleys.insert(piece->getUniqueId());
+        }
+    }
+
+    // Create galley widgets (with generals underneath)
+    for (GalleyPiece *galley : galleys) {
+        QWidget *galleyWidget = createGalleyWidget(galley, false);
+        legionsLayout->addWidget(galleyWidget);
+    }
+
+    // Find all leaders NOT on galleys (Caesar, General) and unled troops
     QList<GamePiece*> unledTroops;
 
     for (GamePiece *piece : m_defendingPieces) {
+        if (leadersOnGalleys.contains(piece->getUniqueId())) {
+            continue;  // Skip leaders on galleys (already shown under galley)
+        }
+
         if (piece->getType() == GamePiece::Type::Caesar) {
             CaesarPiece *caesar = static_cast<CaesarPiece*>(piece);
             QGroupBox *legionGroupBox = createLegionGroupBox(caesar, caesar->getLegion(), false);
@@ -219,11 +488,6 @@ QWidget* CombatDialog::createDefendingSide()
         } else if (piece->getType() == GamePiece::Type::General) {
             GeneralPiece *general = static_cast<GeneralPiece*>(piece);
             QGroupBox *legionGroupBox = createLegionGroupBox(general, general->getLegion(), false);
-            m_defendingGroupBoxes.append(legionGroupBox);
-            legionsLayout->addWidget(legionGroupBox);
-        } else if (piece->getType() == GamePiece::Type::Galley) {
-            GalleyPiece *galley = static_cast<GalleyPiece*>(piece);
-            QGroupBox *legionGroupBox = createLegionGroupBox(galley, galley->getLegion(), false);
             m_defendingGroupBoxes.append(legionGroupBox);
             legionsLayout->addWidget(legionGroupBox);
         } else if (piece->getType() == GamePiece::Type::Infantry ||
@@ -297,69 +561,64 @@ QGroupBox* CombatDialog::createLegionGroupBox(GamePiece *leader, const QList<int
     QVBoxLayout *layout = new QVBoxLayout(groupBox);
     layout->setSpacing(5);
 
-    // Add last territory info (for retreat)
-    Position lastTerritory = {-1, -1};
-    bool hasLastTerritory = false;
-    if (leader->getType() == GamePiece::Type::Caesar) {
-        CaesarPiece *caesar = static_cast<CaesarPiece*>(leader);
-        hasLastTerritory = caesar->hasLastTerritory();
-        if (hasLastTerritory) {
-            lastTerritory = caesar->getLastTerritory();
+    // Add territory info - retreat option for attackers, defending location for defenders
+    if (isAttacker) {
+        // Attackers can retreat to their last territory
+        QString lastTerritoryName;
+        if (leader->getType() == GamePiece::Type::Caesar) {
+            CaesarPiece *caesar = static_cast<CaesarPiece*>(leader);
+            if (caesar->hasLastTerritory()) {
+                lastTerritoryName = caesar->getLastTerritoryName();
+            }
+        } else if (leader->getType() == GamePiece::Type::General) {
+            GeneralPiece *general = static_cast<GeneralPiece*>(leader);
+            if (general->hasLastTerritory()) {
+                lastTerritoryName = general->getLastTerritoryName();
+            }
+        } else if (leader->getType() == GamePiece::Type::Galley) {
+            GalleyPiece *galley = static_cast<GalleyPiece*>(leader);
+            if (galley->hasLastTerritory()) {
+                lastTerritoryName = galley->getLastTerritoryName();
+            }
         }
-    } else if (leader->getType() == GamePiece::Type::General) {
-        GeneralPiece *general = static_cast<GeneralPiece*>(leader);
-        hasLastTerritory = general->hasLastTerritory();
-        if (hasLastTerritory) {
-            lastTerritory = general->getLastTerritory();
-        }
-    } else if (leader->getType() == GamePiece::Type::Galley) {
-        GalleyPiece *galley = static_cast<GalleyPiece*>(leader);
-        hasLastTerritory = galley->hasLastTerritory();
-        if (hasLastTerritory) {
-            lastTerritory = galley->getLastTerritory();
-        }
-    }
 
-    if (hasLastTerritory && m_mapWidget) {
-        QString lastTerritoryName = m_mapWidget->getTerritoryNameAt(lastTerritory.row, lastTerritory.col);
-        QLabel *retreatLabel = new QLabel(QString("%1 [%2,%3]")
-                                              .arg(lastTerritoryName)
-                                              .arg(lastTerritory.row)
-                                              .arg(lastTerritory.col));
-        retreatLabel->setStyleSheet("font-size: 9pt; color: #666; font-style: italic; padding: 2px;");
-        retreatLabel->setAlignment(Qt::AlignCenter);
-        layout->addWidget(retreatLabel);
-    } else {
-        // Show current territory for defenders (no retreat available)
-        if (m_mapWidget) {
-            QString currentTerritoryName = m_mapWidget->getTerritoryNameAt(m_combatPosition.row, m_combatPosition.col);
-            QLabel *retreatLabel = new QLabel(QString("%1 [%2,%3]")
-                                                  .arg(currentTerritoryName)
-                                                  .arg(m_combatPosition.row)
-                                                  .arg(m_combatPosition.col));
+        if (!lastTerritoryName.isEmpty()) {
+            QLabel *retreatLabel = new QLabel(QString("Retreat to: %1").arg(lastTerritoryName));
             retreatLabel->setStyleSheet("font-size: 9pt; color: #666; font-style: italic; padding: 2px;");
             retreatLabel->setAlignment(Qt::AlignCenter);
             layout->addWidget(retreatLabel);
         }
+    } else {
+        // Defenders cannot retreat - show the territory they are defending
+        QLabel *territoryLabel = new QLabel(QString("Defending: %1").arg(m_combatTerritoryName));
+        territoryLabel->setStyleSheet("font-size: 9pt; color: #666; font-style: italic; padding: 2px;");
+        territoryLabel->setAlignment(Qt::AlignCenter);
+        layout->addWidget(territoryLabel);
     }
 
     // Add troops in legion
     Player *owningPlayer = (leader->getPlayer() == m_attackingPlayer->getId()) ? m_attackingPlayer : m_defendingPlayer;
-    QList<GamePiece*> allPieces = owningPlayer->getPiecesAtPosition(m_combatPosition);
+    QList<GamePiece*> allPieces = owningPlayer->getPiecesAtTerritory(m_combatTerritoryName);
 
     for (int pieceId : legionIds) {
         for (GamePiece *piece : allPieces) {
             if (piece->getUniqueId() == pieceId) {
                 QString troopType;
+                QString iconPath;
                 if (piece->getType() == GamePiece::Type::Infantry) {
                     troopType = "Infantry";
+                    iconPath = ":/images/infantryIcon.png";
                 } else if (piece->getType() == GamePiece::Type::Cavalry) {
                     troopType = "Cavalry";
+                    iconPath = ":/images/cavalryIcon.png";
                 } else if (piece->getType() == GamePiece::Type::Catapult) {
                     troopType = "Catapult";
+                    iconPath = ":/images/catapultIcon.png";
                 }
 
                 QPushButton *troopButton = new QPushButton(QString("%1\nID: %2").arg(troopType).arg(piece->getSerialNumber()));
+                troopButton->setIcon(VoxelIcons::icon(iconPath));
+                troopButton->setIconSize(QSize(24, 24));
                 troopButton->setMinimumHeight(40);
                 troopButton->setMaximumWidth(140);  // Fixed width for buttons
 
@@ -369,11 +628,11 @@ QGroupBox* CombatDialog::createLegionGroupBox(GamePiece *leader, const QList<int
                 // Store button-to-piece mapping
                 if (isAttacker) {
                     m_attackingTroopButtons[troopButton] = piece;
-                    connect(troopButton, &QPushButton::clicked, this, &CombatDialog::onAttackingTroopClicked);
                 } else {
                     m_defendingTroopButtons[troopButton] = piece;
-                    connect(troopButton, &QPushButton::clicked, this, &CombatDialog::onDefendingTroopClicked);
                 }
+                // Connect button click to rolling die widget
+                connect(troopButton, &QPushButton::clicked, m_rollingDie, &LAURollingDieWidget::startRoll);
 
                 layout->addWidget(troopButton);
                 break;
@@ -396,11 +655,7 @@ QGroupBox* CombatDialog::createUnledTroopsGroupBox(const QList<GamePiece*> &troo
 
     // Add territory info (current combat location)
     if (m_mapWidget) {
-        QString currentTerritoryName = m_mapWidget->getTerritoryNameAt(m_combatPosition.row, m_combatPosition.col);
-        QLabel *territoryLabel = new QLabel(QString("%1 [%2,%3]")
-                                                .arg(currentTerritoryName)
-                                                .arg(m_combatPosition.row)
-                                                .arg(m_combatPosition.col));
+        QLabel *territoryLabel = new QLabel(m_combatTerritoryName);
         territoryLabel->setStyleSheet("font-size: 9pt; color: #666; font-style: italic; padding: 2px;");
         territoryLabel->setAlignment(Qt::AlignCenter);
         layout->addWidget(territoryLabel);
@@ -409,15 +664,21 @@ QGroupBox* CombatDialog::createUnledTroopsGroupBox(const QList<GamePiece*> &troo
     // Add each troop
     for (GamePiece *piece : troops) {
         QString troopType;
+        QString iconPath;
         if (piece->getType() == GamePiece::Type::Infantry) {
             troopType = "Infantry";
+            iconPath = ":/images/infantryIcon.png";
         } else if (piece->getType() == GamePiece::Type::Cavalry) {
             troopType = "Cavalry";
+            iconPath = ":/images/cavalryIcon.png";
         } else if (piece->getType() == GamePiece::Type::Catapult) {
             troopType = "Catapult";
+            iconPath = ":/images/catapultIcon.png";
         }
 
         QPushButton *troopButton = new QPushButton(QString("%1\nID: %2").arg(troopType).arg(piece->getSerialNumber()));
+        troopButton->setIcon(VoxelIcons::icon(iconPath));
+        troopButton->setIconSize(QSize(24, 24));
         troopButton->setMinimumHeight(40);
         troopButton->setMaximumWidth(140);  // Fixed width for buttons
 
@@ -427,14 +688,122 @@ QGroupBox* CombatDialog::createUnledTroopsGroupBox(const QList<GamePiece*> &troo
         // Store button-to-piece mapping
         if (isAttacker) {
             m_attackingTroopButtons[troopButton] = piece;
-            connect(troopButton, &QPushButton::clicked, this, &CombatDialog::onAttackingTroopClicked);
         } else {
             m_defendingTroopButtons[troopButton] = piece;
-            connect(troopButton, &QPushButton::clicked, this, &CombatDialog::onDefendingTroopClicked);
         }
+        // Connect button click to rolling die widget
+        connect(troopButton, &QPushButton::clicked, m_rollingDie, &LAURollingDieWidget::startRoll);
 
         layout->addWidget(troopButton);
     }
+
+    layout->addStretch();
+
+    return groupBox;
+}
+
+QWidget* CombatDialog::createGalleyWidget(GalleyPiece *galley, bool isAttacker)
+{
+    QWidget *widget = new QWidget();
+    QVBoxLayout *mainLayout = new QVBoxLayout(widget);
+    mainLayout->setSpacing(5);
+    mainLayout->setContentsMargins(2, 2, 2, 2);
+
+    // Create galley button at top
+    QPushButton *galleyButton = new QPushButton(QString("Galley\nID: %1").arg(galley->getSerialNumber()));
+    galleyButton->setIcon(VoxelIcons::icon(":/images/galleyIcon.png"));
+    galleyButton->setIconSize(QSize(32, 32));
+    galleyButton->setMinimumHeight(50);
+    galleyButton->setStyleSheet("background-color: #4682B4; color: white; font-weight: bold;");  // Steel blue
+
+    // Track the galley button - galleys need validation before rolling (check for passengers)
+    if (isAttacker) {
+        m_attackingGalleyButtons[galleyButton] = galley;
+        connect(galleyButton, &QPushButton::clicked, this, &CombatDialog::onAttackingGalleyClicked);
+    } else {
+        m_defendingGalleyButtons[galleyButton] = galley;
+        connect(galleyButton, &QPushButton::clicked, this, &CombatDialog::onDefendingGalleyClicked);
+    }
+
+    mainLayout->addWidget(galleyButton);
+
+    // Find all leaders (Caesar/General) on this galley
+    QList<GamePiece*> &pieces = isAttacker ? m_attackingPieces : m_defendingPieces;
+    QList<GamePiece*> leadersOnThisGalley;
+
+    for (GamePiece *piece : pieces) {
+        if (piece->isOnGalley() && piece->getOnGalley() == galley->getSerialNumber()) {
+            if (piece->getType() == GamePiece::Type::Caesar ||
+                piece->getType() == GamePiece::Type::General) {
+                leadersOnThisGalley.append(piece);
+            }
+        }
+    }
+
+    // Create horizontal layout for generals underneath the galley
+    QHBoxLayout *generalsLayout = new QHBoxLayout();
+    generalsLayout->setSpacing(2);
+
+    if (leadersOnThisGalley.isEmpty()) {
+        // No passengers - create empty placeholder
+        QGroupBox *emptyBox = createEmptyGeneralGroupBox();
+        generalsLayout->addWidget(emptyBox);
+    } else {
+        // Add each leader with their legion
+        for (GamePiece *leader : leadersOnThisGalley) {
+            QList<int> legionIds;
+            if (leader->getType() == GamePiece::Type::Caesar) {
+                legionIds = static_cast<CaesarPiece*>(leader)->getLegion();
+            } else if (leader->getType() == GamePiece::Type::General) {
+                legionIds = static_cast<GeneralPiece*>(leader)->getLegion();
+            }
+
+            QGroupBox *legionGroupBox = createLegionGroupBox(leader, legionIds, isAttacker);
+            if (isAttacker) {
+                m_attackingGroupBoxes.append(legionGroupBox);
+            } else {
+                m_defendingGroupBoxes.append(legionGroupBox);
+            }
+            generalsLayout->addWidget(legionGroupBox);
+        }
+    }
+
+    mainLayout->addLayout(generalsLayout);
+
+    // Update galley button enabled state based on whether it has TROOPS
+    // Generals can "swim" - they don't protect the galley from being targeted
+    // Galley is targetable when it has no troops, even if general is still aboard
+    bool hasTroops = false;
+
+    // Check if there are any troops on this galley
+    for (GamePiece *piece : pieces) {
+        if (piece->isOnGalley() && piece->getOnGalley() == galley->getSerialNumber()) {
+            if (piece->getType() == GamePiece::Type::Infantry ||
+                piece->getType() == GamePiece::Type::Cavalry ||
+                piece->getType() == GamePiece::Type::Catapult) {
+                hasTroops = true;
+                break;
+            }
+        }
+    }
+
+    // Store whether galley is targetable (will be used during combat)
+    // "hasPassengers" here really means "has troops" - generals don't count
+    galleyButton->setProperty("hasPassengers", hasTroops);
+
+    return widget;
+}
+
+QGroupBox* CombatDialog::createEmptyGeneralGroupBox()
+{
+    QGroupBox *groupBox = new QGroupBox("(Empty)");
+    groupBox->setFixedWidth(150);
+    QVBoxLayout *layout = new QVBoxLayout(groupBox);
+
+    QLabel *emptyLabel = new QLabel("No passengers");
+    emptyLabel->setStyleSheet("font-size: 9pt; color: #888; font-style: italic;");
+    emptyLabel->setAlignment(Qt::AlignCenter);
+    layout->addWidget(emptyLabel);
 
     layout->addStretch();
 
@@ -446,6 +815,14 @@ void CombatDialog::setAttackingButtonsEnabled(bool enabled)
     for (QGroupBox *groupBox : m_attackingGroupBoxes) {
         groupBox->setEnabled(enabled);
     }
+
+    // Enable/disable galley buttons - only enable if they have no passengers
+    for (auto it = m_attackingGalleyButtons.begin(); it != m_attackingGalleyButtons.end(); ++it) {
+        QPushButton *button = it.key();
+        bool hasPassengers = button->property("hasPassengers").toBool();
+        // Galley button is only enabled if the side is enabled AND it has no passengers
+        button->setEnabled(enabled && !hasPassengers);
+    }
 }
 
 void CombatDialog::setDefendingButtonsEnabled(bool enabled)
@@ -453,42 +830,353 @@ void CombatDialog::setDefendingButtonsEnabled(bool enabled)
     for (QGroupBox *groupBox : m_defendingGroupBoxes) {
         groupBox->setEnabled(enabled);
     }
+
+    // Enable/disable galley buttons - only enable if they have no passengers
+    for (auto it = m_defendingGalleyButtons.begin(); it != m_defendingGalleyButtons.end(); ++it) {
+        QPushButton *button = it.key();
+        bool hasPassengers = button->property("hasPassengers").toBool();
+        // Galley button is only enabled if the side is enabled AND it has no passengers
+        button->setEnabled(enabled && !hasPassengers);
+    }
 }
 
-void CombatDialog::onAttackingTroopClicked()
+void CombatDialog::updateGalleyPassengerStatus(const QString &galleySerialNumber, bool isAttacker)
+{
+    if (galleySerialNumber.isEmpty()) return;
+
+    // Find the galley button with this serial number
+    QMap<QPushButton*, GalleyPiece*> &galleyButtons = isAttacker ? m_attackingGalleyButtons : m_defendingGalleyButtons;
+
+    for (auto it = galleyButtons.begin(); it != galleyButtons.end(); ++it) {
+        GalleyPiece *galley = it.value();
+        if (galley && galley->getSerialNumber() == galleySerialNumber) {
+            QPushButton *button = it.key();
+
+            // Check if there are any remaining TROOPS on this galley
+            // Generals can "swim" - they don't protect the galley
+            // Galley is targetable when it has no troops, even if general is still aboard
+            bool hasTroops = false;
+            QMap<QPushButton*, GamePiece*> &troopButtons = isAttacker ? m_attackingTroopButtons : m_defendingTroopButtons;
+            for (auto troopIt = troopButtons.begin(); troopIt != troopButtons.end(); ++troopIt) {
+                GamePiece *piece = troopIt.value();
+                if (piece && piece->isOnGalley() && piece->getOnGalley() == galleySerialNumber) {
+                    hasTroops = true;
+                    break;
+                }
+            }
+
+            // Update the button property - galley is targetable when no troops aboard
+            // (generals can swim, they're dealt with at end of combat)
+            button->setProperty("hasPassengers", hasTroops);
+
+            qDebug() << "Updated galley" << galleySerialNumber << "hasTroops:" << hasTroops;
+            break;
+        }
+    }
+}
+void CombatDialog::onAttackingGalleyClicked()
 {
     QPushButton *clickedButton = qobject_cast<QPushButton*>(sender());
     if (!clickedButton) return;
 
-    GamePiece *attackingPiece = m_attackingTroopButtons[clickedButton];
-    if (!attackingPiece) return;
+    GalleyPiece *galley = m_attackingGalleyButtons[clickedButton];
+    if (!galley) return;
 
-    qDebug() << "Defender attacking attacking troop ID" << attackingPiece->getSerialNumber();
+    // Check if galley still has troops - if so, can't target it
+    bool hasTroops = clickedButton->property("hasPassengers").toBool();
+    if (hasTroops) {
+        QMessageBox::warning(this, "Cannot Target Galley",
+            "This galley still has troops aboard!\n\n"
+            "You must destroy all troops on the galley before you can sink it.\n"
+            "(Generals can swim - they don't protect the galley)");
+        return;
+    }
 
-    // Disable all buttons during die roll
+    qDebug() << "Defender attacking attacking galley ID" << galley->getSerialNumber();
+
+    // Disable all buttons during combat resolution
     setDefendingButtonsEnabled(false);
     setAttackingButtonsEnabled(false);
 
-    // Start die roll - pass the button as sender
-    m_dieWidget->startRoll(clickedButton);
+    // Store button for onRollComplete and start the die roll
+    m_pendingGalleyButton = clickedButton;
+    m_rollingDie->startRoll();
 }
 
-void CombatDialog::onDefendingTroopClicked()
+void CombatDialog::onDefendingGalleyClicked()
 {
     QPushButton *clickedButton = qobject_cast<QPushButton*>(sender());
     if (!clickedButton) return;
 
-    GamePiece *defendingPiece = m_defendingTroopButtons[clickedButton];
-    if (!defendingPiece) return;
+    GalleyPiece *galley = m_defendingGalleyButtons[clickedButton];
+    if (!galley) return;
 
-    qDebug() << "Attacker attacking defending troop ID" << defendingPiece->getSerialNumber();
+    // Check if galley still has troops - if so, can't target it
+    bool hasTroops = clickedButton->property("hasPassengers").toBool();
+    if (hasTroops) {
+        QMessageBox::warning(this, "Cannot Target Galley",
+            "This galley still has troops aboard!\n\n"
+            "You must destroy all troops on the galley before you can sink it.\n"
+            "(Generals can swim - they don't protect the galley)");
+        return;
+    }
 
-    // Disable all buttons during die roll
+    qDebug() << "Attacker attacking defending galley ID" << galley->getSerialNumber();
+
+    // Disable all buttons during combat resolution
     setDefendingButtonsEnabled(false);
     setAttackingButtonsEnabled(false);
 
-    // Start die roll - pass the button as sender
-    m_dieWidget->startRoll(clickedButton);
+    // Store button for onRollComplete and start the die roll
+    m_pendingGalleyButton = clickedButton;
+    m_rollingDie->startRoll();
+}
+
+void CombatDialog::onRollComplete(int dieValue, QObject *senderObj)
+{
+    QPushButton *clickedButton = qobject_cast<QPushButton*>(senderObj);
+
+    // If no sender from die widget, check if we have a pending galley button
+    if (!clickedButton && m_pendingGalleyButton) {
+        clickedButton = m_pendingGalleyButton;
+        m_pendingGalleyButton = nullptr;
+    }
+
+    if (!clickedButton) {
+        qDebug() << "onRollComplete: No button found!";
+        return;
+    }
+
+    qDebug() << "Roll complete! Die value:" << dieValue;
+
+    // Disable buttons during processing
+    setDefendingButtonsEnabled(false);
+    setAttackingButtonsEnabled(false);
+
+    // Determine what type of target was clicked
+    bool isDefendingTroop = m_defendingTroopButtons.contains(clickedButton);
+    bool isAttackingTroop = m_attackingTroopButtons.contains(clickedButton);
+    bool isDefendingGalley = m_defendingGalleyButtons.contains(clickedButton);
+    bool isAttackingGalley = m_attackingGalleyButtons.contains(clickedButton);
+
+    if (isDefendingTroop) {
+        // Attacker attacked a defending troop
+        GamePiece *defendingPiece = m_defendingTroopButtons[clickedButton];
+        if (!defendingPiece) return;
+
+        // Calculate attacker's advantage and resolve
+        int advantage = getNetAdvantage(true);
+        bool isHit = resolveAttack(defendingPiece->getType(), advantage, dieValue);
+
+        QString resultMessage;
+        if (isHit) {
+            resultMessage = QString("HIT! Roll: %1 + Advantage: %2 = %3\n\nDefending troop (ID: %4) has been destroyed.")
+                                .arg(dieValue).arg(advantage).arg(dieValue + advantage).arg(defendingPiece->getSerialNumber());
+        } else {
+            resultMessage = QString("MISS! Roll: %1 + Advantage: %2 = %3\n\nDefending troop (ID: %4) survived.")
+                                .arg(dieValue).arg(advantage).arg(dieValue + advantage).arg(defendingPiece->getSerialNumber());
+        }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(defendingPiece);
+        showCombatResult("Combat Result", resultMessage);
+
+        // Release the targeted button visual feedback
+        if (m_targetedButton) {
+            m_targetedButton->setDown(false);
+            m_targetedButton->setStyleSheet(m_targetedButtonOriginalStyle);
+            m_targetedButton = nullptr;
+        }
+
+        if (isHit) {
+            QString pieceTypeName = defendingPiece->getType() == GamePiece::Type::Infantry ? "Infantry" :
+                                    defendingPiece->getType() == GamePiece::Type::Cavalry ? "Cavalry" : "Catapult";
+            GAME_LOG.logCombatCasualty(QString("Player %1").arg(m_defendingPlayer->getId()),
+                                       pieceTypeName, m_combatTerritoryName);
+            QString galleySerial = defendingPiece->isOnGalley() ? defendingPiece->getOnGalley() : QString();
+            removeTroopButton(clickedButton);
+            if (defendingPiece->getType() == GamePiece::Type::Infantry) {
+                m_defendingPlayer->removeInfantry(static_cast<InfantryPiece*>(defendingPiece));
+            } else if (defendingPiece->getType() == GamePiece::Type::Cavalry) {
+                m_defendingPlayer->removeCavalry(static_cast<CavalryPiece*>(defendingPiece));
+            } else if (defendingPiece->getType() == GamePiece::Type::Catapult) {
+                m_defendingPlayer->removeCatapult(static_cast<CatapultPiece*>(defendingPiece));
+            }
+            defendingPiece->deleteLater();
+            m_mapWidget->update();  // Update map to show troop removed
+            if (!galleySerial.isEmpty()) {
+                updateGalleyPassengerStatus(galleySerial, false);
+            }
+            updateAdvantageDisplay();
+            if (checkCombatEnd()) return;
+        }
+        // Switch to defender's turn
+        m_isAttackersTurn = false;
+        setAttackingButtonsEnabled(true);
+        setDefendingButtonsEnabled(false);
+        if (m_defenderIsAI) {
+            QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::makeAIMove);
+        }
+
+    } else if (isAttackingTroop) {
+        // Defender attacked an attacking troop
+        GamePiece *attackingPiece = m_attackingTroopButtons[clickedButton];
+        if (!attackingPiece) return;
+
+        // Calculate defender's advantage and resolve
+        int advantage = getNetAdvantage(false);
+        bool isHit = resolveAttack(attackingPiece->getType(), advantage, dieValue);
+
+        QString resultMessage;
+        if (isHit) {
+            resultMessage = QString("HIT! Roll: %1 + Advantage: %2 = %3\n\nAttacking troop (ID: %4) has been destroyed.")
+                                .arg(dieValue).arg(advantage).arg(dieValue + advantage).arg(attackingPiece->getSerialNumber());
+        } else {
+            resultMessage = QString("MISS! Roll: %1 + Advantage: %2 = %3\n\nAttacking troop (ID: %4) survived.")
+                                .arg(dieValue).arg(advantage).arg(dieValue + advantage).arg(attackingPiece->getSerialNumber());
+        }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(attackingPiece);
+        showCombatResult("Combat Result", resultMessage);
+
+        // Release the targeted button visual feedback
+        if (m_targetedButton) {
+            m_targetedButton->setDown(false);
+            m_targetedButton->setStyleSheet(m_targetedButtonOriginalStyle);
+            m_targetedButton = nullptr;
+        }
+
+        if (isHit) {
+            QString pieceTypeName = attackingPiece->getType() == GamePiece::Type::Infantry ? "Infantry" :
+                                    attackingPiece->getType() == GamePiece::Type::Cavalry ? "Cavalry" : "Catapult";
+            GAME_LOG.logCombatCasualty(QString("Player %1").arg(m_attackingPlayer->getId()),
+                                       pieceTypeName, m_combatTerritoryName);
+            QString galleySerial = attackingPiece->isOnGalley() ? attackingPiece->getOnGalley() : QString();
+            removeTroopButton(clickedButton);
+            if (attackingPiece->getType() == GamePiece::Type::Infantry) {
+                m_attackingPlayer->removeInfantry(static_cast<InfantryPiece*>(attackingPiece));
+            } else if (attackingPiece->getType() == GamePiece::Type::Cavalry) {
+                m_attackingPlayer->removeCavalry(static_cast<CavalryPiece*>(attackingPiece));
+            } else if (attackingPiece->getType() == GamePiece::Type::Catapult) {
+                m_attackingPlayer->removeCatapult(static_cast<CatapultPiece*>(attackingPiece));
+            }
+            attackingPiece->deleteLater();
+            m_mapWidget->update();  // Update map to show troop removed
+            if (!galleySerial.isEmpty()) {
+                updateGalleyPassengerStatus(galleySerial, true);
+            }
+            updateAdvantageDisplay();
+            if (checkCombatEnd()) return;
+        }
+        // Switch back to attacker's turn
+        m_isAttackersTurn = true;
+        setDefendingButtonsEnabled(true);
+        setAttackingButtonsEnabled(false);
+        if (m_attackerIsAI) {
+            // Check if AI should retreat (win chance below 20% and retreat is allowed)
+            CombatProbability prob = m_combatSimulator.calculateWinProbability(1000);
+            bool canRetreat = m_retreatButton && m_retreatButton->isEnabled();
+            if (canRetreat && prob.attackerWinChance < 0.20) {
+                qDebug() << "AI attacker retreating - win chance:" << (prob.attackerWinChance * 100) << "%";
+                QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::onRetreatClicked);
+            } else {
+                QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::makeAIMove);
+            }
+        }
+
+    } else if (isDefendingGalley) {
+        // Attacker attacked a defending galley
+        GalleyPiece *galley = m_defendingGalleyButtons[clickedButton];
+        if (!galley) return;
+
+        // Galley combat: need 3+ to hit (no advantage modifier)
+        bool isHit = (dieValue >= 3);
+
+        QString resultMessage;
+        if (isHit) {
+            resultMessage = QString("SUNK! Roll: %1 (needed 3+)\n\nDefending galley (ID: %2) has been destroyed.")
+                                .arg(dieValue).arg(galley->getSerialNumber());
+        } else {
+            resultMessage = QString("MISS! Roll: %1 (needed 3+)\n\nDefending galley (ID: %2) survived.")
+                                .arg(dieValue).arg(galley->getSerialNumber());
+        }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(galley);
+        showCombatResult("Naval Combat Result", resultMessage);
+
+        // Release the targeted button visual feedback
+        if (m_targetedButton) {
+            m_targetedButton->setDown(false);
+            m_targetedButton->setStyleSheet(m_targetedButtonOriginalStyle);
+            m_targetedButton = nullptr;
+        }
+
+        if (isHit) {
+            clickedButton->hide();
+            clickedButton->deleteLater();
+            m_defendingGalleyButtons.remove(clickedButton);
+            m_defendingPlayer->removeGalley(galley);
+            galley->deleteLater();
+            if (checkCombatEnd()) return;
+        }
+        // Switch to defender's turn
+        m_isAttackersTurn = false;
+        setAttackingButtonsEnabled(true);
+        setDefendingButtonsEnabled(false);
+        if (m_defenderIsAI) {
+            QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::makeAIMove);
+        }
+
+    } else if (isAttackingGalley) {
+        // Defender attacked an attacking galley
+        GalleyPiece *galley = m_attackingGalleyButtons[clickedButton];
+        if (!galley) return;
+
+        // Galley combat: need 3+ to hit (no advantage modifier)
+        bool isHit = (dieValue >= 3);
+
+        QString resultMessage;
+        if (isHit) {
+            resultMessage = QString("SUNK! Roll: %1 (needed 3+)\n\nAttacking galley (ID: %2) has been destroyed.")
+                                .arg(dieValue).arg(galley->getSerialNumber());
+        } else {
+            resultMessage = QString("MISS! Roll: %1 (needed 3+)\n\nAttacking galley (ID: %2) survived.")
+                                .arg(dieValue).arg(galley->getSerialNumber());
+        }
+        // Blow the piece apart now, so it explodes while the result is on screen
+        if (isHit) m_mapWidget->explodePiece(galley);
+        showCombatResult("Naval Combat Result", resultMessage);
+
+        // Release the targeted button visual feedback
+        if (m_targetedButton) {
+            m_targetedButton->setDown(false);
+            m_targetedButton->setStyleSheet(m_targetedButtonOriginalStyle);
+            m_targetedButton = nullptr;
+        }
+
+        if (isHit) {
+            clickedButton->hide();
+            clickedButton->deleteLater();
+            m_attackingGalleyButtons.remove(clickedButton);
+            m_attackingPlayer->removeGalley(galley);
+            galley->deleteLater();
+            if (checkCombatEnd()) return;
+        }
+        // Switch back to attacker's turn
+        m_isAttackersTurn = true;
+        setDefendingButtonsEnabled(true);
+        setAttackingButtonsEnabled(false);
+        if (m_attackerIsAI) {
+            // Check if AI should retreat (win chance below 20% and retreat is allowed)
+            CombatProbability prob = m_combatSimulator.calculateWinProbability(1000);
+            bool canRetreat = m_retreatButton && m_retreatButton->isEnabled();
+            if (canRetreat && prob.attackerWinChance < 0.20) {
+                qDebug() << "AI attacker retreating - win chance:" << (prob.attackerWinChance * 100) << "%";
+                QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::onRetreatClicked);
+            } else {
+                QTimer::singleShot(m_aiDelayMs, this, &CombatDialog::makeAIMove);
+            }
+        }
+    }
 }
 
 void CombatDialog::onRetreatClicked()
@@ -496,17 +1184,29 @@ void CombatDialog::onRetreatClicked()
     // Move all attacking leaders (and their troops) back to their last territory
     // Use fresh lists from player to avoid dangling pointers
 
+    qDebug() << "=== RETREAT CLICKED ===";
+    qDebug() << "Combat territory:" << m_combatTerritoryName;
+
+    // Get all attacking pieces at combat territory for troop lookup
+    QList<GamePiece*> allAttackingPieces = m_attackingPlayer->getPiecesAtTerritory(m_combatTerritoryName);
+    qDebug() << "Found" << allAttackingPieces.size() << "attacking pieces at combat territory";
+
     // Process generals
     for (GeneralPiece *general : m_attackingPlayer->getGenerals()) {
-        if (general && general->getPosition() == m_combatPosition && general->hasLastTerritory()) {
-            Position retreatPosition = general->getLastTerritory();
-            general->setPosition(retreatPosition);
+        qDebug() << "Checking general #" << general->getNumber() << "at territory:" << general->getTerritoryName() << "hasLastTerritory:" << general->hasLastTerritory();
+        if (general && general->getTerritoryName() == m_combatTerritoryName && general->hasLastTerritory()) {
+            QString retreatTerritoryName = general->getLastTerritoryName();
+
+            qDebug() << "Retreating general to" << retreatTerritoryName;
+            general->setTerritoryName(retreatTerritoryName);
 
             // Move all troops in this general's legion
             QList<int> legion = general->getLegion();
-            for (GamePiece *troop : m_attackingTroopButtons.values()) {
-                if (troop && legion.contains(troop->getUniqueId())) {
-                    troop->setPosition(retreatPosition);
+            qDebug() << "  General's legion has" << legion.size() << "troops:" << legion;
+            for (GamePiece *piece : allAttackingPieces) {
+                if (piece && legion.contains(piece->getUniqueId())) {
+                    qDebug() << "    Retreating troop ID:" << piece->getUniqueId();
+                    piece->setTerritoryName(retreatTerritoryName);
                 }
             }
         }
@@ -514,15 +1214,19 @@ void CombatDialog::onRetreatClicked()
 
     // Process caesars
     for (CaesarPiece *caesar : m_attackingPlayer->getCaesars()) {
-        if (caesar && caesar->getPosition() == m_combatPosition && caesar->hasLastTerritory()) {
-            Position retreatPosition = caesar->getLastTerritory();
-            caesar->setPosition(retreatPosition);
+        if (caesar && caesar->getTerritoryName() == m_combatTerritoryName && caesar->hasLastTerritory()) {
+            QString retreatTerritoryName = caesar->getLastTerritoryName();
+
+            qDebug() << "Retreating caesar to" << retreatTerritoryName;
+            caesar->setTerritoryName(retreatTerritoryName);
 
             // Move all troops in this caesar's legion
             QList<int> legion = caesar->getLegion();
-            for (GamePiece *troop : m_attackingTroopButtons.values()) {
-                if (troop && legion.contains(troop->getUniqueId())) {
-                    troop->setPosition(retreatPosition);
+            qDebug() << "  Caesar's legion has" << legion.size() << "troops:" << legion;
+            for (GamePiece *piece : allAttackingPieces) {
+                if (piece && legion.contains(piece->getUniqueId())) {
+                    qDebug() << "    Retreating troop ID:" << piece->getUniqueId();
+                    piece->setTerritoryName(retreatTerritoryName);
                 }
             }
         }
@@ -530,21 +1234,45 @@ void CombatDialog::onRetreatClicked()
 
     // Process galleys
     for (GalleyPiece *galley : m_attackingPlayer->getGalleys()) {
-        if (galley && galley->getPosition() == m_combatPosition && galley->hasLastTerritory()) {
-            Position retreatPosition = galley->getLastTerritory();
-            galley->setPosition(retreatPosition);
+        if (galley && galley->getTerritoryName() == m_combatTerritoryName && galley->hasLastTerritory()) {
+            QString retreatTerritoryName = galley->getLastTerritoryName();
+
+            qDebug() << "Retreating galley to" << retreatTerritoryName;
+            galley->setTerritoryName(retreatTerritoryName);
 
             // Move all troops in this galley's legion
             QList<int> legion = galley->getLegion();
-            for (GamePiece *troop : m_attackingTroopButtons.values()) {
-                if (troop && legion.contains(troop->getUniqueId())) {
-                    troop->setPosition(retreatPosition);
+            qDebug() << "  Galley's legion has" << legion.size() << "troops:" << legion;
+            for (GamePiece *piece : allAttackingPieces) {
+                if (piece && legion.contains(piece->getUniqueId())) {
+                    qDebug() << "    Retreating troop ID:" << piece->getUniqueId();
+                    piece->setTerritoryName(retreatTerritoryName);
                 }
             }
         }
     }
 
-    QMessageBox::information(this, "Retreat", "Attacker has retreated! Surviving troops have returned to their previous territory.");
+    // Unclaim the combat territory from the attacker (they retreated and left)
+    if (m_attackingPlayer->ownsTerritory(m_combatTerritoryName)) {
+        qDebug() << "Unclaiming territory" << m_combatTerritoryName << "from retreating attacker" << m_attackingPlayer->getId();
+        m_attackingPlayer->unclaimTerritory(m_combatTerritoryName);
+    }
+
+    // Log the retreat
+    GAME_LOG.logCombatRetreat(QString("Player %1").arg(m_attackingPlayer->getId()),
+                              m_combatTerritoryName, "previous territory");
+
+    QMessageBox retreatMsg(this);
+    retreatMsg.setWindowTitle("Retreat");
+    retreatMsg.setText("Attacker has retreated! Surviving troops have returned to their previous territory.");
+    retreatMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/retreatIcon.png"));
+    retreatMsg.setStandardButtons(QMessageBox::Ok);
+    if (m_attackerIsAI && m_defenderIsAI) {
+        QTimer::singleShot(1500, &retreatMsg, &QMessageBox::accept);
+    }
+    retreatMsg.exec();
+
+    m_combatResult = CombatResult::AttackerRetreats;
     accept();
 }
 
@@ -574,9 +1302,9 @@ int CombatDialog::calculateDefenderAdvantage() const
     }
 
     // Check for walled city (fortified city) in defending territory
-    if (m_mapWidget) {
-        City *city = m_defendingPlayer->getCityAtPosition(m_combatPosition);
-        qDebug() << "Checking for city at position" << m_combatPosition.row << m_combatPosition.col;
+    if (m_mapWidget && m_defendingPlayer) {
+        City *city = m_defendingPlayer->getCityAtTerritory(m_combatTerritoryName);
+        qDebug() << "Checking for city at territory" << m_combatTerritoryName;
         qDebug() << "City found:" << (city != nullptr);
         if (city) {
             qDebug() << "City is fortified:" << city->isFortified();
@@ -628,15 +1356,17 @@ void CombatDialog::updateAdvantageDisplay()
         }
         m_defendingHeader->setText(headerText);
     }
+
+    // Update win probability display
+    updateWinProbabilityDisplay();
 }
 
-bool CombatDialog::resolveAttack(GamePiece::Type targetType, int attackerAdvantage)
+bool CombatDialog::resolveAttack(GamePiece::Type targetType, int attackerAdvantage, int dieRoll)
 {
-    // Roll dice (1-6)
-    int roll = (qrand() % 6) + 1;
-    int modifiedRoll = roll + attackerAdvantage;
+    // Use provided die roll instead of generating one
+    int modifiedRoll = dieRoll + attackerAdvantage;
 
-    qDebug() << "Roll:" << roll << "+ Advantage:" << attackerAdvantage << "= Total:" << modifiedRoll;
+    qDebug() << "Roll:" << dieRoll << "+ Advantage:" << attackerAdvantage << "= Total:" << modifiedRoll;
 
     // Determine hit threshold based on target type
     int hitThreshold;
@@ -671,14 +1401,30 @@ void CombatDialog::removeTroopButton(QPushButton *button)
 
 bool CombatDialog::checkCombatEnd()
 {
+    // Convert territory name to position for piece operations (temporary until GamePiece uses territory names)
+    Position combatPosition = m_mapWidget->territoryNameToPosition(m_combatTerritoryName);
+
     qDebug() << "checkCombatEnd called";
     bool attackerHasTroops = !m_attackingTroopButtons.isEmpty();
     bool defenderHasTroops = !m_defendingTroopButtons.isEmpty();
 
-    qDebug() << "Attacker has troops:" << attackerHasTroops << "Defender has troops:" << defenderHasTroops;
+    // Check if this is sea combat - galleys only count in sea combat
+    // Per rules: "Galleys on shore which brought land units into a province never count for land combat purposes"
+    bool isSeaCombat = m_mapWidget->getGraph() && m_mapWidget->getGraph()->isSeaTerritory(m_combatTerritoryName);
 
-    if (!defenderHasTroops) {
+    // Galleys only matter for sea combat - in land combat, beached galleys don't participate
+    bool attackerHasGalleys = isSeaCombat && !m_attackingGalleyButtons.isEmpty();
+    bool defenderHasGalleys = isSeaCombat && !m_defendingGalleyButtons.isEmpty();
+
+    qDebug() << "Attacker has troops:" << attackerHasTroops << "galleys:" << attackerHasGalleys << "(sea combat:" << isSeaCombat << ")";
+    qDebug() << "Defender has troops:" << defenderHasTroops << "galleys:" << defenderHasGalleys;
+
+    // Defender is only defeated when they have no troops AND no galleys (galleys only count in sea combat)
+    // In land combat, defender is defeated when they have no troops - galleys don't protect them
+    if (!defenderHasTroops && !defenderHasGalleys) {
         qDebug() << "Defender defeated - processing victory";
+        GAME_LOG.logCombatEnd(m_combatTerritoryName,
+                              QString("Player %1 (attacker)").arg(m_attackingPlayer->getId()));
 
         // Remove all defeated defending troops first
         qDebug() << "Attacker wins - removing all defeated defending troops";
@@ -688,21 +1434,21 @@ bool CombatDialog::checkCombatEnd()
 
         // Get infantry at combat position
         for (InfantryPiece *infantry : m_defendingPlayer->getInfantry()) {
-            if (infantry && infantry->getPosition() == m_combatPosition) {
+            if (infantry && infantry->getTerritoryName() == m_combatTerritoryName) {
                 defeatedTroops.append(infantry);
             }
         }
 
         // Get cavalry at combat position
         for (CavalryPiece *cavalry : m_defendingPlayer->getCavalry()) {
-            if (cavalry && cavalry->getPosition() == m_combatPosition) {
+            if (cavalry && cavalry->getTerritoryName() == m_combatTerritoryName) {
                 defeatedTroops.append(cavalry);
             }
         }
 
         // Get catapults at combat position
         for (CatapultPiece *catapult : m_defendingPlayer->getCatapults()) {
-            if (catapult && catapult->getPosition() == m_combatPosition) {
+            if (catapult && catapult->getTerritoryName() == m_combatTerritoryName) {
                 defeatedTroops.append(catapult);
             }
         }
@@ -717,6 +1463,7 @@ bool CombatDialog::checkCombatEnd()
             } else if (type == GamePiece::Type::Catapult) {
                 m_defendingPlayer->removeCatapult(static_cast<CatapultPiece*>(troop));
             }
+            m_mapWidget->explodePiece(troop);
             troop->deleteLater();
         }
         qDebug() << "Removed" << defeatedTroops.size() << "defeated troops";
@@ -725,24 +1472,30 @@ bool CombatDialog::checkCombatEnd()
         QList<CaesarPiece*> defeatedCaesars;
         const QList<CaesarPiece*> &defendingCaesars = m_defendingPlayer->getCaesars();
         for (CaesarPiece *caesar : defendingCaesars) {
-            if (caesar && caesar->getPosition() == m_combatPosition) {
+            if (caesar && caesar->getTerritoryName() == m_combatTerritoryName) {
                 defeatedCaesars.append(caesar);
             }
         }
 
         // If Caesar was defeated, complete takeover occurs
-        if (!defeatedCaesars.isEmpty()) {
+        if (!defeatedCaesars.isEmpty() && !m_quickBattleMode) {
             qDebug() << "Caesar captured! Complete takeover initiated.";
 
-            QMessageBox::information(this, "Caesar Captured!",
-                QString("Player %1's Caesar has been captured by Player %2!\n\n"
+            QMessageBox captureMsg(this);
+            captureMsg.setWindowTitle("Caesar Killed!");
+            captureMsg.setText(QString("Player %1's Caesar has been killed by Player %2!\n\n"
                         "Player %2 takes over ALL of Player %1's:\n"
                         "• Territories\n"
                         "• Cities\n"
-                        "• Pieces (except Caesar - killed)\n"
+                        "• Pieces (except Caesar)\n"
                         "• Money + 100 talent bonus")
                 .arg(m_defendingPlayer->getId())
                 .arg(m_attackingPlayer->getId()));
+            captureMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/deadIcon.png"));
+            if (m_attackerIsAI && m_defenderIsAI) {
+                QTimer::singleShot(2000, &captureMsg, &QMessageBox::accept);
+            }
+            captureMsg.exec();
 
             // Transfer all money + 100 bonus
             int capturedMoney = m_defendingPlayer->getWallet();
@@ -763,6 +1516,8 @@ bool CombatDialog::checkCombatEnd()
                 city->setOwner(m_attackingPlayer->getId());
                 m_attackingPlayer->addCity(city);
             }
+
+            // Roads are now computed on-the-fly from city positions - no transfer needed
 
             // Transfer all generals (they become active generals of the winner)
             QList<GeneralPiece*> generals = m_defendingPlayer->getGenerals();
@@ -832,11 +1587,13 @@ bool CombatDialog::checkCombatEnd()
             // Kill all defeated Caesars
             for (CaesarPiece *caesar : defeatedCaesars) {
                 m_defendingPlayer->removeCaesar(caesar);
+                m_mapWidget->explodePiece(caesar);
                 caesar->deleteLater();
             }
 
-            QMessageBox::information(this, "Complete Takeover",
-                QString("Player %1 has been eliminated!\n\n"
+            QMessageBox eliminationMsg(this);
+            eliminationMsg.setWindowTitle("Complete Takeover");
+            eliminationMsg.setText(QString("Player %1 has been eliminated!\n\n"
                         "Player %2 gained:\n"
                         "• %3 territories\n"
                         "• %4 cities\n"
@@ -850,6 +1607,12 @@ bool CombatDialog::checkCombatEnd()
                 .arg(generals.size())
                 .arg(infantry.size() + cavalry.size() + catapults.size() + galleys.size())
                 .arg(capturedMoney + 100));
+            eliminationMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
+            eliminationMsg.setStandardButtons(QMessageBox::Ok);
+            if (m_attackerIsAI && m_defenderIsAI) {
+                QTimer::singleShot(2000, &eliminationMsg, &QMessageBox::accept);
+            }
+            eliminationMsg.exec();
 
             accept();
             return true;
@@ -862,7 +1625,7 @@ bool CombatDialog::checkCombatEnd()
         qDebug() << "Collecting defeated generals";
         const QList<GeneralPiece*> &defendingGenerals = m_defendingPlayer->getGenerals();
         for (GeneralPiece *general : defendingGenerals) {
-            if (general && general->getPosition() == m_combatPosition) {
+            if (general && general->getTerritoryName() == m_combatTerritoryName) {
                 defeatedGenerals.append(general);
             }
         }
@@ -871,50 +1634,76 @@ bool CombatDialog::checkCombatEnd()
         for (GeneralPiece *general : defeatedGenerals) {
             qDebug() << "Processing defeated general" << general->getPlayer() << "#" << general->getNumber();
 
-            QMessageBox msgBox(this);
-            msgBox.setWindowTitle("Capture or Kill General?");
-            msgBox.setText(QString("Defender's General %1 #%2 has been defeated.\n\nDo you want to capture this general?")
-                .arg(general->getPlayer())
-                .arg(general->getNumber()));
-            QPushButton *captureButton = msgBox.addButton("Capture", QMessageBox::YesRole);
-            QPushButton *killButton = msgBox.addButton("Kill", QMessageBox::NoRole);
-            msgBox.exec();
+            bool aiDecides = m_attackerIsAI;  // Attacker wins, so attacker decides
+            QMessageBox::StandardButton choice;
 
-            QMessageBox::StandardButton choice = (msgBox.clickedButton() == captureButton)
-                ? QMessageBox::Yes : QMessageBox::No;
+            if (aiDecides) {
+                // AI always captures (more strategic value)
+                choice = QMessageBox::Yes;
+
+                // Show brief notification
+                QMessageBox msgBox(this);
+                msgBox.setWindowTitle("AI Capturing General");
+                msgBox.setText(QString("Defender's General %1 #%2 has been defeated.\n\nAI chooses to capture.")
+                    .arg(general->getPlayer())
+                    .arg(general->getNumber()));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
+                msgBox.addButton(QMessageBox::Ok);
+                QTimer::singleShot(1500, &msgBox, &QMessageBox::accept);
+                msgBox.exec();
+            } else {
+                QMessageBox msgBox(this);
+                msgBox.setWindowTitle("Capture or Kill General?");
+                msgBox.setText(QString("Defender's General %1 #%2 has been defeated.\n\nDo you want to capture this general?")
+                    .arg(general->getPlayer())
+                    .arg(general->getNumber()));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
+                QPushButton *captureButton = msgBox.addButton("Capture", QMessageBox::YesRole);
+                msgBox.addButton("Kill", QMessageBox::NoRole);
+                msgBox.exec();
+
+                choice = (msgBox.clickedButton() == captureButton)
+                    ? QMessageBox::Yes : QMessageBox::No;
+            }
 
             if (choice == QMessageBox::Yes) {
                 qDebug() << "Capturing general";
                 // Capture the general
-                // Mark as captured (keeps general in original player's list)
+                // Remove from defender's generals list first
+                m_defendingPlayer->removeGeneral(general);
+                // Mark as captured
                 general->setCapturedBy(m_attackingPlayer->getId());
-                // Move to attacker's position
-                general->setPosition(m_combatPosition);
-                // Add to attacker's captured list (for easy reference)
+                // Territory name already set correctly
+                // Add to attacker's captured list
                 m_attackingPlayer->addCapturedGeneral(general);
                 qDebug() << "General captured successfully";
             } else {
                 qDebug() << "Killing general";
                 // Kill the general - remove and delete later
                 m_defendingPlayer->removeGeneral(general);
+                m_mapWidget->explodePiece(general);
                 general->deleteLater();
                 qDebug() << "General killed successfully";
             }
         }
 
-        // Transfer territory ownership
-        QString territoryName = m_mapWidget->getTerritoryNameAt(m_combatPosition.row, m_combatPosition.col);
+        // Transfer territory ownership (but not for sea territories)
+        QString territoryName = m_combatTerritoryName;
+        bool isSea = m_mapWidget->getGraph() && m_mapWidget->getGraph()->isSeaTerritory(territoryName);
 
-        // Remove territory from defender
-        m_defendingPlayer->unclaimTerritory(territoryName);
+        if (!isSea) {
+            // Remove territory from defender
+            m_defendingPlayer->unclaimTerritory(territoryName);
 
-        // Add territory to attacker
-        m_attackingPlayer->claimTerritory(territoryName);
+            // Add territory to attacker
+            m_attackingPlayer->claimTerritory(territoryName);
+        }
 
-        // Transfer any cities at this position from defender to attacker
-        City *city = m_defendingPlayer->getCityAtPosition(m_combatPosition);
+        // Transfer any cities at this territory from defender to attacker
+        // Note: Roads are computed on-the-fly from city positions, so no road cleanup needed
+        City *city = m_defendingPlayer->getCityAtTerritory(m_combatTerritoryName);
         if (city) {
-            // Remove from defender
+            // Remove city from defender
             m_defendingPlayer->removeCity(city);
             // Change ownership to attacker
             city->setOwner(m_attackingPlayer->getId());
@@ -922,30 +1711,9 @@ bool CombatDialog::checkCombatEnd()
             m_attackingPlayer->addCity(city);
         }
 
-        // Move all surviving attacking troops to the conquered territory position
-        for (GamePiece *piece : m_attackingTroopButtons.values()) {
-            if (piece) {
-                piece->setPosition(m_combatPosition);
-            }
-        }
+        // Surviving attacking troops already have their territory name set correctly
 
-        // Also move any attacking leaders (generals, caesars, galleys) to the conquered position
-        // Use fresh lists from the player to avoid dangling pointers
-        for (GeneralPiece *general : m_attackingPlayer->getGenerals()) {
-            if (general && general->getPosition() == m_combatPosition) {
-                general->setPosition(m_combatPosition);  // Already there, but ensure it's set
-            }
-        }
-        for (CaesarPiece *caesar : m_attackingPlayer->getCaesars()) {
-            if (caesar && caesar->getPosition() == m_combatPosition) {
-                caesar->setPosition(m_combatPosition);
-            }
-        }
-        for (GalleyPiece *galley : m_attackingPlayer->getGalleys()) {
-            if (galley && galley->getPosition() == m_combatPosition) {
-                galley->setPosition(m_combatPosition);
-            }
-        }
+        // Attacking leaders (generals, caesars, galleys) already have their territory names set correctly
 
         QString conquestMessage = QString("Attacker Wins!\n\nTerritory %1 has been conquered by Player %2!")
                 .arg(territoryName)
@@ -956,14 +1724,48 @@ bool CombatDialog::checkCombatEnd()
                 .arg(city->isFortified() ? "Walled City" : "City");
         }
 
-        QMessageBox::information(this, "Combat Over", conquestMessage);
+        QMessageBox attackerWinsMsg(this);
+        attackerWinsMsg.setWindowTitle("Combat Over");
+        attackerWinsMsg.setText(conquestMessage);
+        attackerWinsMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/victoryIcon.png"));
+        attackerWinsMsg.setStandardButtons(QMessageBox::Ok);
+        if (m_attackerIsAI && m_defenderIsAI) {
+            QTimer::singleShot(1500, &attackerWinsMsg, &QMessageBox::accept);
+        }
+        attackerWinsMsg.exec();
+
+        // In land combat, destroy all docked galleys belonging to the losing side (defender)
+        // Note: combatPos and isSea already declared above at line 1616-1617
+        if (!isSea) {
+            // This is land combat - destroy all defending galleys at this location
+            QList<GalleyPiece*> defeatedGalleys;
+            for (GalleyPiece *galley : m_defendingPlayer->getGalleys()) {
+                if (galley && galley->getTerritoryName() == m_combatTerritoryName) {
+                    defeatedGalleys.append(galley);
+                }
+            }
+            for (GalleyPiece *galley : defeatedGalleys) {
+                qDebug() << "Destroying docked galley" << galley->getSerialNumber() << "- losing side in land combat";
+                m_defendingPlayer->removeGalley(galley);
+                m_mapWidget->explodePiece(galley);
+                galley->deleteLater();
+            }
+            if (!defeatedGalleys.isEmpty()) {
+                qDebug() << "Destroyed" << defeatedGalleys.size() << "docked galleys";
+            }
+        }
+
+        m_combatResult = CombatResult::AttackerWins;
         accept();
         return true;
     }
 
-    if (!attackerHasTroops) {
+    // Attacker is only defeated when they have no troops AND no galleys
+    if (!attackerHasTroops && !attackerHasGalleys) {
         // Defender wins - remove all defeated attacking troops first
         qDebug() << "Defender wins - removing all defeated attacking troops";
+        GAME_LOG.logCombatEnd(m_combatTerritoryName,
+                              QString("Player %1 (defender)").arg(m_defendingPlayer->getId()));
 
         // Remove all defeated troops (they were already eliminated during combat)
         // We need to check fresh lists from the player since m_attackingTroopButtons may be stale
@@ -971,21 +1773,21 @@ bool CombatDialog::checkCombatEnd()
 
         // Get infantry at combat position
         for (InfantryPiece *infantry : m_attackingPlayer->getInfantry()) {
-            if (infantry && infantry->getPosition() == m_combatPosition) {
+            if (infantry && infantry->getTerritoryName() == m_combatTerritoryName) {
                 defeatedTroops.append(infantry);
             }
         }
 
         // Get cavalry at combat position
         for (CavalryPiece *cavalry : m_attackingPlayer->getCavalry()) {
-            if (cavalry && cavalry->getPosition() == m_combatPosition) {
+            if (cavalry && cavalry->getTerritoryName() == m_combatTerritoryName) {
                 defeatedTroops.append(cavalry);
             }
         }
 
         // Get catapults at combat position
         for (CatapultPiece *catapult : m_attackingPlayer->getCatapults()) {
-            if (catapult && catapult->getPosition() == m_combatPosition) {
+            if (catapult && catapult->getTerritoryName() == m_combatTerritoryName) {
                 defeatedTroops.append(catapult);
             }
         }
@@ -1000,6 +1802,7 @@ bool CombatDialog::checkCombatEnd()
             } else if (type == GamePiece::Type::Catapult) {
                 m_attackingPlayer->removeCatapult(static_cast<CatapultPiece*>(troop));
             }
+            m_mapWidget->explodePiece(troop);
             troop->deleteLater();
         }
         qDebug() << "Removed" << defeatedTroops.size() << "defeated troops";
@@ -1008,7 +1811,7 @@ bool CombatDialog::checkCombatEnd()
         QList<CaesarPiece*> defeatedCaesars;
         const QList<CaesarPiece*> &attackingCaesars = m_attackingPlayer->getCaesars();
         for (CaesarPiece *caesar : attackingCaesars) {
-            if (caesar && caesar->getPosition() == m_combatPosition) {
+            if (caesar && caesar->getTerritoryName() == m_combatTerritoryName) {
                 defeatedCaesars.append(caesar);
             }
         }
@@ -1017,15 +1820,21 @@ bool CombatDialog::checkCombatEnd()
         if (!defeatedCaesars.isEmpty()) {
             qDebug() << "Caesar captured! Complete takeover initiated.";
 
-            QMessageBox::information(this, "Caesar Captured!",
-                QString("Player %1's Caesar has been captured by Player %2!\n\n"
+            QMessageBox captureMsg(this);
+            captureMsg.setWindowTitle("Caesar Killed!");
+            captureMsg.setText(QString("Player %1's Caesar has been killed by Player %2!\n\n"
                         "Player %2 takes over ALL of Player %1's:\n"
                         "• Territories\n"
                         "• Cities\n"
-                        "• Pieces (except Caesar - killed)\n"
+                        "• Pieces (except Caesar)\n"
                         "• Money + 100 talent bonus")
                 .arg(m_attackingPlayer->getId())
                 .arg(m_defendingPlayer->getId()));
+            captureMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/deadIcon.png"));
+            if (m_attackerIsAI && m_defenderIsAI) {
+                QTimer::singleShot(2000, &captureMsg, &QMessageBox::accept);
+            }
+            captureMsg.exec();
 
             // Transfer all money + 100 bonus
             int capturedMoney = m_attackingPlayer->getWallet();
@@ -1115,11 +1924,13 @@ bool CombatDialog::checkCombatEnd()
             // Kill all defeated Caesars
             for (CaesarPiece *caesar : defeatedCaesars) {
                 m_attackingPlayer->removeCaesar(caesar);
+                m_mapWidget->explodePiece(caesar);
                 caesar->deleteLater();
             }
 
-            QMessageBox::information(this, "Complete Takeover",
-                QString("Player %1 has been eliminated!\n\n"
+            QMessageBox takeoverMsg(this);
+            takeoverMsg.setWindowTitle("Complete Takeover");
+            takeoverMsg.setText(QString("Player %1 has been eliminated!\n\n"
                         "Player %2 gained:\n"
                         "• %3 territories\n"
                         "• %4 cities\n"
@@ -1133,6 +1944,11 @@ bool CombatDialog::checkCombatEnd()
                 .arg(generals.size())
                 .arg(infantry.size() + cavalry.size() + catapults.size() + galleys.size())
                 .arg(capturedMoney + 100));
+            takeoverMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
+            if (m_attackerIsAI && m_defenderIsAI) {
+                QTimer::singleShot(2000, &takeoverMsg, &QMessageBox::accept);
+            }
+            takeoverMsg.exec();
 
             accept();
             return true;
@@ -1145,7 +1961,7 @@ bool CombatDialog::checkCombatEnd()
         qDebug() << "Collecting defeated generals";
         const QList<GeneralPiece*> &attackingGenerals = m_attackingPlayer->getGenerals();
         for (GeneralPiece *general : attackingGenerals) {
-            if (general && general->getPosition() == m_combatPosition) {
+            if (general && general->getTerritoryName() == m_combatTerritoryName) {
                 defeatedGenerals.append(general);
             }
         }
@@ -1154,38 +1970,97 @@ bool CombatDialog::checkCombatEnd()
         for (GeneralPiece *general : defeatedGenerals) {
             qDebug() << "Processing defeated general" << general->getPlayer() << "#" << general->getNumber();
 
-            QMessageBox msgBox(this);
-            msgBox.setWindowTitle("Capture or Kill General?");
-            msgBox.setText(QString("Attacker's General %1 #%2 has been defeated.\n\nDo you want to capture this general?")
-                .arg(general->getPlayer())
-                .arg(general->getNumber()));
-            QPushButton *captureButton = msgBox.addButton("Capture", QMessageBox::YesRole);
-            QPushButton *killButton = msgBox.addButton("Kill", QMessageBox::NoRole);
-            msgBox.exec();
+            bool aiDecides = m_defenderIsAI;  // Defender wins, so defender decides
+            QMessageBox::StandardButton choice;
 
-            QMessageBox::StandardButton choice = (msgBox.clickedButton() == captureButton)
-                ? QMessageBox::Yes : QMessageBox::No;
+            if (aiDecides) {
+                // AI always captures (more strategic value)
+                choice = QMessageBox::Yes;
+
+                // Show brief notification
+                QMessageBox msgBox(this);
+                msgBox.setWindowTitle("AI Capturing General");
+                msgBox.setText(QString("Attacker's General %1 #%2 has been defeated.\n\nAI chooses to capture.")
+                    .arg(general->getPlayer())
+                    .arg(general->getNumber()));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
+                msgBox.addButton(QMessageBox::Ok);
+                QTimer::singleShot(1500, &msgBox, &QMessageBox::accept);
+                msgBox.exec();
+            } else {
+                QMessageBox msgBox(this);
+                msgBox.setWindowTitle("Capture or Kill General?");
+                msgBox.setText(QString("Attacker's General %1 #%2 has been defeated.\n\nDo you want to capture this general?")
+                    .arg(general->getPlayer())
+                    .arg(general->getNumber()));
+                msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/captureIcon.png"));
+                QPushButton *captureButton = msgBox.addButton("Capture", QMessageBox::YesRole);
+                msgBox.addButton("Kill", QMessageBox::NoRole);
+                msgBox.exec();
+
+                choice = (msgBox.clickedButton() == captureButton)
+                    ? QMessageBox::Yes : QMessageBox::No;
+            }
 
             if (choice == QMessageBox::Yes) {
                 qDebug() << "Capturing general";
                 // Capture the general
-                // Mark as captured (keeps general in original player's list)
+                // Remove from attacker's generals list first
+                m_attackingPlayer->removeGeneral(general);
+                // Mark as captured
                 general->setCapturedBy(m_defendingPlayer->getId());
-                // Keep at current position (defender's territory)
-                general->setPosition(m_combatPosition);
-                // Add to defender's captured list (for easy reference)
+                // Territory name already set correctly
+                // Add to defender's captured list
                 m_defendingPlayer->addCapturedGeneral(general);
                 qDebug() << "General captured successfully";
             } else {
                 qDebug() << "Killing general";
                 // Kill the general - remove and delete later
                 m_attackingPlayer->removeGeneral(general);
+                m_mapWidget->explodePiece(general);
                 general->deleteLater();
                 qDebug() << "General killed successfully";
             }
         }
 
-        QMessageBox::information(this, "Combat Over", "Defender Wins! Territory successfully defended.");
+        // Unclaim the combat territory from the attacker (they lost and have no troops here)
+        if (m_attackingPlayer->ownsTerritory(m_combatTerritoryName)) {
+            qDebug() << "Unclaiming territory" << m_combatTerritoryName << "from defeated attacker" << m_attackingPlayer->getId();
+            m_attackingPlayer->unclaimTerritory(m_combatTerritoryName);
+        }
+
+        // In land combat, destroy all docked galleys belonging to the losing side (attacker)
+        bool isSea = m_mapWidget->getGraph() && m_mapWidget->getGraph()->isSeaTerritory(m_combatTerritoryName);
+        if (!isSea) {
+            // This is land combat - destroy all attacking galleys at this location
+            QList<GalleyPiece*> defeatedGalleys;
+            for (GalleyPiece *galley : m_attackingPlayer->getGalleys()) {
+                if (galley && galley->getTerritoryName() == m_combatTerritoryName) {
+                    defeatedGalleys.append(galley);
+                }
+            }
+            for (GalleyPiece *galley : defeatedGalleys) {
+                qDebug() << "Destroying docked galley" << galley->getSerialNumber() << "- losing side in land combat";
+                m_attackingPlayer->removeGalley(galley);
+                m_mapWidget->explodePiece(galley);
+                galley->deleteLater();
+            }
+            if (!defeatedGalleys.isEmpty()) {
+                qDebug() << "Destroyed" << defeatedGalleys.size() << "docked galleys";
+            }
+        }
+
+        QMessageBox defenderWinsMsg(this);
+        defenderWinsMsg.setWindowTitle("Combat Over");
+        defenderWinsMsg.setText("Defender Wins! Territory successfully defended.");
+        defenderWinsMsg.setIconPixmap(VoxelIcons::dialogPixmap(":/images/deadIcon.png"));
+        defenderWinsMsg.setStandardButtons(QMessageBox::Ok);
+        if (m_attackerIsAI && m_defenderIsAI) {
+            QTimer::singleShot(1500, &defenderWinsMsg, &QMessageBox::accept);
+        }
+        defenderWinsMsg.exec();
+
+        m_combatResult = CombatResult::DefenderWins;
         accept();
         return true;
     }
@@ -1207,107 +2082,99 @@ QColor CombatDialog::getTroopColor(GamePiece::Type type) const
     }
 }
 
-
-void CombatDialog::onRollComplete(int dieValue, QObject *sender)
+void CombatDialog::done(int result)
 {
-    QPushButton *clickedButton = qobject_cast<QPushButton*>(sender);
-    if (!clickedButton) return;
-
-    // Determine if this was an attacking or defending troop being targeted
-    bool isAttackingTarget = m_attackingTroopButtons.contains(clickedButton);
-    bool isDefendingTarget = m_defendingTroopButtons.contains(clickedButton);
-
-    GamePiece *targetPiece = nullptr;
-    Player *targetPlayer = nullptr;
-    bool isAttackersTurn = false;
-
-    if (isAttackingTarget) {
-        // Defender was attacking an attacker troop
-        targetPiece = m_attackingTroopButtons[clickedButton];
-        targetPlayer = m_attackingPlayer;
-        isAttackersTurn = false;
-    } else if (isDefendingTarget) {
-        // Attacker was attacking a defender troop
-        targetPiece = m_defendingTroopButtons[clickedButton];
-        targetPlayer = m_defendingPlayer;
-        isAttackersTurn = true;
-    } else {
-        return;  // Unknown button
+    // Hide the rolling die widget before closing
+    if (m_rollingDie) {
+        m_rollingDie->hide();
     }
 
-    if (!targetPiece) return;
+    // Animate map back out to normal zoom. If another combat follows immediately,
+    // its zoomToTerritory() interrupts this and pans straight to the next territory.
+    m_mapWidget->animateResetView();
 
-    // Calculate advantage
-    int advantage = getNetAdvantage(isAttackersTurn);
+    QDialog::done(result);
+}
 
-    // Apply advantage to die roll
-    int modifiedRoll = dieValue + advantage;
+void CombatDialog::updateWinProbabilityDisplay()
+{
+    // Count troops from button maps (reflects current state after casualties)
+    ArmyComposition attacker;
+    ArmyComposition defender;
 
-    qDebug() << "Roll:" << dieValue << "+ Advantage:" << advantage << "= Total:" << modifiedRoll;
-
-    // Determine hit threshold based on target type
-    int hitThreshold;
-    GamePiece::Type targetType = targetPiece->getType();
-    if (targetType == GamePiece::Type::Infantry) {
-        hitThreshold = 4;
-    } else if (targetType == GamePiece::Type::Cavalry) {
-        hitThreshold = 5;
-    } else if (targetType == GamePiece::Type::Catapult) {
-        hitThreshold = 6;
-    } else {
-        setDefendingButtonsEnabled(true);
-        setAttackingButtonsEnabled(false);
-        return;  // Leaders cannot be targeted
-    }
-
-    bool isHit = (modifiedRoll >= hitThreshold);
-    qDebug() << "Target type:" << (int)targetType << "Threshold:" << hitThreshold << "Hit:" << isHit;
-
-    // Show result dialog
-    QString resultMessage;
-    if (isHit) {
-        resultMessage = QString("HIT! Troop (ID: %1) has been destroyed.
-Rolled %2 + %3 advantage = %4 (needed %5)")
-                            .arg(targetPiece->getSerialNumber())
-                            .arg(dieValue).arg(advantage).arg(modifiedRoll).arg(hitThreshold);
-    } else {
-        resultMessage = QString("MISS! Troop (ID: %1) survived.
-Rolled %2 + %3 advantage = %4 (needed %5)")
-                            .arg(targetPiece->getSerialNumber())
-                            .arg(dieValue).arg(advantage).arg(modifiedRoll).arg(hitThreshold);
-    }
-
-    QMessageBox::information(this, "Combat Result", resultMessage);
-
-    // Remove the troop if it was hit
-    if (isHit) {
-        qDebug() << "Removing troop ID" << targetPiece->getSerialNumber();
-        removeTroopButton(clickedButton);
-
-        if (targetType == GamePiece::Type::Infantry) {
-            targetPlayer->removeInfantry(static_cast<InfantryPiece*>(targetPiece));
-        } else if (targetType == GamePiece::Type::Cavalry) {
-            targetPlayer->removeCavalry(static_cast<CavalryPiece*>(targetPiece));
-        } else if (targetType == GamePiece::Type::Catapult) {
-            targetPlayer->removeCatapult(static_cast<CatapultPiece*>(targetPiece));
-        }
-        targetPiece->deleteLater();
-
-        updateAdvantageDisplay();
-
-        if (checkCombatEnd()) {
-            return;
+    for (GamePiece *piece : m_attackingTroopButtons.values()) {
+        if (!piece) continue;
+        switch (piece->getType()) {
+            case GamePiece::Type::Infantry: attacker.infantry++; break;
+            case GamePiece::Type::Cavalry: attacker.cavalry++; break;
+            case GamePiece::Type::Catapult: attacker.catapults++; break;
+            default: break;
         }
     }
 
-    // Switch turns
-    if (isAttackersTurn) {
-        // It was attacker's turn, now defender's turn
-        setAttackingButtonsEnabled(true);
-        setDefendingButtonsEnabled(false);
-    } else {
-        // It was defender's turn, now attacker's turn
-        setDefendingButtonsEnabled(true);
-        setAttackingButtonsEnabled(false);
+    for (GamePiece *piece : m_defendingTroopButtons.values()) {
+        if (!piece) continue;
+        switch (piece->getType()) {
+            case GamePiece::Type::Infantry: defender.infantry++; break;
+            case GamePiece::Type::Cavalry: defender.cavalry++; break;
+            case GamePiece::Type::Catapult: defender.catapults++; break;
+            default: break;
+        }
+    }
+
+    // Count galleys from galley button maps
+    attacker.galleys = m_attackingGalleyButtons.size();
+    defender.galleys = m_defendingGalleyButtons.size();
+
+    // Set up terrain
+    CombatTerrain terrain;
+    terrain.territoryName = m_combatTerritoryName;
+    terrain.defenderHasFortifiedCity = false;
+    terrain.isSeaCombat = false;
+
+    // Check if this is sea combat
+    if (m_mapWidget && m_mapWidget->getGraph()) {
+        terrain.isSeaCombat = m_mapWidget->getGraph()->isSeaTerritory(m_combatTerritoryName);
+    }
+
+    // Check for fortified city
+    if (m_mapWidget && m_defendingPlayer) {
+        City *city = m_defendingPlayer->getCityAtTerritory(m_combatTerritoryName);
+        if (city && city->isFortified()) {
+            terrain.defenderHasFortifiedCity = true;
+        }
+    }
+
+    // Initialize simulator and calculate probabilities
+    m_combatSimulator.initializeBattle(attacker, defender, terrain);
+    CombatProbability prob = m_combatSimulator.calculateWinProbability(1000);
+
+    // Update labels
+    if (m_attackerOddsLabel) {
+        int attackerPct = qRound(prob.attackerWinChance * 100);
+        m_attackerOddsLabel->setText(QString("Win: %1%").arg(attackerPct));
+
+        // Color based on probability
+        if (attackerPct >= 60) {
+            m_attackerOddsLabel->setStyleSheet("font-size: 10pt; color: #006400; font-weight: bold;");  // Dark green
+        } else if (attackerPct >= 40) {
+            m_attackerOddsLabel->setStyleSheet("font-size: 10pt; color: #B8860B;");  // Dark goldenrod
+        } else {
+            m_attackerOddsLabel->setStyleSheet("font-size: 10pt; color: #8B0000;");  // Dark red
+        }
+    }
+
+    if (m_defenderOddsLabel) {
+        int defenderPct = qRound(prob.defenderWinChance * 100);
+        m_defenderOddsLabel->setText(QString("Win: %1%").arg(defenderPct));
+
+        // Color based on probability
+        if (defenderPct >= 60) {
+            m_defenderOddsLabel->setStyleSheet("font-size: 10pt; color: #006400; font-weight: bold;");  // Dark green
+        } else if (defenderPct >= 40) {
+            m_defenderOddsLabel->setStyleSheet("font-size: 10pt; color: #B8860B;");  // Dark goldenrod
+        } else {
+            m_defenderOddsLabel->setStyleSheet("font-size: 10pt; color: #8B0000;");  // Dark red
+        }
     }
 }

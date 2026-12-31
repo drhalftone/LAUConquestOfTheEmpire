@@ -12,27 +12,60 @@
 #include <QFrame>
 #include "player.h"
 #include "gamepiece.h"
+#include "common.h"
+#ifdef USE_OPENGL_MAP
+#include "gamemapwidget.h"
+#else
 #include "mapwidget.h"
+#endif
 #include "laurollingdiewidget.h"
+#include "combatsimulator.h"
+
+class AIPlayer;
 
 class CombatDialog : public QDialog
 {
     Q_OBJECT
 
 public:
+    enum class CombatResult {
+        AttackerWins = 0,
+        DefenderWins = 1,
+        AttackerRetreats = 2
+    };
+
     explicit CombatDialog(Player *attackingPlayer,
                          Player *defendingPlayer,
-                         const Position &combatPosition,
+                         const QString &combatTerritoryName,
                          MapWidget *mapWidget,
                          QWidget *parent = nullptr);
 
+    // Get the result of the combat
+    CombatResult getCombatResult() const { return m_combatResult; }
+
+    // Set up AI control for one or both sides (using AIPlayer instances)
+    void setupAIPlayers(AIPlayer *attackerAI, AIPlayer *defenderAI);
+
+    // Legacy method for simple AI (no AIPlayer instance)
+    void setupAIMode(bool attackerIsAI, bool defenderIsAI, int delayMs = 1000);
+
+    // Disable Caesar capture/takeover logic (for QuickBattle mode)
+    void setQuickBattleMode(bool enabled) { m_quickBattleMode = enabled; }
+
+protected:
+    void done(int result) override;
+
 private slots:
-    void onAttackingTroopClicked();
-    void onDefendingTroopClicked();
+    void makeAIMove();
+    void onAttackingGalleyClicked();
+    void onDefendingGalleyClicked();
     void onRetreatClicked();
-    void onRollComplete(int value, QObject *sender);
+    void onRollComplete(int dieValue, QObject *sender);
 
 private:
+    // Show combat result message with icon
+    void showCombatResult(const QString &title, const QString &message);
+
     // Create the attacking side (left)
     QWidget* createAttackingSide();
 
@@ -44,6 +77,12 @@ private:
 
     // Create a group box for unled troops (no general/caesar)
     QGroupBox* createUnledTroopsGroupBox(const QList<GamePiece*> &troops, bool isAttacker);
+
+    // Create a galley widget with generals underneath
+    QWidget* createGalleyWidget(GalleyPiece *galley, bool isAttacker);
+
+    // Create an empty general placeholder for galleys without passengers
+    QGroupBox* createEmptyGeneralGroupBox();
 
     // Get color for troop type
     QColor getTroopColor(GamePiece::Type type) const;
@@ -61,15 +100,18 @@ private:
     void updateAdvantageDisplay();
 
     // Combat resolution
-    bool resolveAttack(GamePiece::Type targetType, int attackerAdvantage);
+    bool resolveAttack(GamePiece::Type targetType, int attackerAdvantage, int dieRoll);
     void removeTroopButton(QPushButton *button);
 
     // Check if combat is over
     bool checkCombatEnd();
 
+    // Update galley passenger status after a piece is removed
+    void updateGalleyPassengerStatus(const QString &galleySerialNumber, bool isAttacker);
+
     Player *m_attackingPlayer;
     Player *m_defendingPlayer;
-    Position m_combatPosition;
+    QString m_combatTerritoryName;
     MapWidget *m_mapWidget;
 
     QList<GamePiece*> m_attackingPieces;
@@ -83,6 +125,10 @@ private:
     QMap<QPushButton*, GamePiece*> m_attackingTroopButtons;
     QMap<QPushButton*, GamePiece*> m_defendingTroopButtons;
 
+    // Track galley buttons separately (galleys need special handling - only targetable when empty)
+    QMap<QPushButton*, GalleyPiece*> m_attackingGalleyButtons;
+    QMap<QPushButton*, GalleyPiece*> m_defendingGalleyButtons;
+
     // Currently selected target
     QPushButton *m_selectedTarget;
     bool m_isAttackersTurn;
@@ -94,8 +140,40 @@ private:
     QLabel *m_attackingHeader;
     QLabel *m_defendingHeader;
 
-    // Rolling die widget
-    LAURollingDieWidget *m_dieWidget;
+    // Combat result
+    CombatResult m_combatResult;
+
+    // Rolling die widget for combat resolution
+    LAURollingDieWidget *m_rollingDie;
+
+    // Pending galley button for die roll (galleys need validation before rolling)
+    QPushButton *m_pendingGalleyButton;
+
+    // AI control
+    bool m_attackerIsAI = false;
+    bool m_defenderIsAI = false;
+    int m_aiDelayMs = 1000;
+
+    // AIPlayer instances (nullptr if human or simple AI)
+    AIPlayer *m_attackerAI = nullptr;
+    AIPlayer *m_defenderAI = nullptr;
+
+    // Track the button being attacked (for visual feedback)
+    QPushButton *m_targetedButton = nullptr;
+    QString m_targetedButtonOriginalStyle;
+
+    // Quick battle mode - skips Caesar capture/takeover dialogs
+    bool m_quickBattleMode = false;
+
+    // Combat simulator for win probability calculation
+    CombatSimulator m_combatSimulator;
+
+    // Win probability labels
+    QLabel *m_attackerOddsLabel = nullptr;
+    QLabel *m_defenderOddsLabel = nullptr;
+
+    // Update win probability display based on current troop counts
+    void updateWinProbabilityDisplay();
 };
 
 #endif // COMBATDIALOG_H

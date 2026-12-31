@@ -37,6 +37,7 @@
 #include <QTimer>
 #include <QRandomGenerator>
 #include <QVector>
+#include <QSoundEffect>
 
 class LAURollingDieWidget : public QWidget
 {
@@ -59,9 +60,9 @@ public:
     bool rolling() const { return isRolling; }
 
 public slots:
-    // Start rolling - stores the sender object to return with result
+    // Start rolling - captures sender() automatically to return with result
     // Shows the widget if hidden
-    void startRoll(QObject *sender);
+    void startRoll();
 
 signals:
     // Emits the die value and the original sender when roll completes
@@ -89,6 +90,9 @@ private:
 
     // Store the sender object to return with roll result
     QObject *m_rollSender;
+
+    // Click sound effect for die rolling
+    QSoundEffect *m_clickSound;
 };
 
 #endif // LAUROLLINGDIEWIDGET_H

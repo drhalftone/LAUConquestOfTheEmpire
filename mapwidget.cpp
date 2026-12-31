@@ -1,7 +1,12 @@
 #include "mapwidget.h"
+#include "voxelicons.h"
+#include "mapgraph.h"
 #include "gamepiece.h"
 #include "player.h"
+#include "building.h"
+#include "playerinfowidget.h"
 #include <QPainter>
+#include <QPixmap>
 #include <QRandomGenerator>
 #include <QMouseEvent>
 #include <QContextMenuEvent>
@@ -28,10 +33,15 @@
 #include <QStandardPaths>
 #include <algorithm>
 #include <QtMath>
+#include <QList>
+#include <QDebug>
 
 MapWidget::MapWidget(QWidget *parent)
     : QWidget(parent)
+    , m_rows(DEFAULT_ROWS)
+    , m_cols(DEFAULT_COLUMNS)
     , m_menuBar(nullptr)
+    , m_playerInfoWidget(nullptr)
     , m_tileWidth(60)
     , m_tileHeight(60)
     , m_dragging(false)
@@ -40,6 +50,8 @@ MapWidget::MapWidget(QWidget *parent)
     , m_highestWallet(0)
     , m_currentPlayerIndex(0)
     , m_isAtStartOfTurn(true)
+    , m_graph(nullptr)
+    , m_graphDebugMode(false)
 {
     // Create menu bar
     createMenuBar();
@@ -51,7 +63,7 @@ MapWidget::MapWidget(QWidget *parent)
 
     // Set minimum size based on grid dimensions (add menu bar height + score bar height)
     int scoreBarHeight = 80;
-    setMinimumSize(COLUMNS * m_tileWidth, ROWS * m_tileHeight + (m_menuBar ? m_menuBar->height() : 25) + scoreBarHeight);
+    setMinimumSize(m_cols * m_tileWidth, m_rows * m_tileHeight + (m_menuBar ? m_menuBar->height() : 25) + scoreBarHeight);
 
     // Enable mouse tracking to receive mouse move events
     setMouseTracking(true);
@@ -67,9 +79,9 @@ MapWidget::MapWidget(QWidget *parent)
     // Initialize troop grids for all players
     for (char c = 'A'; c <= 'F'; ++c) {
         QChar player(c);
-        m_playerTroops[player].resize(ROWS);
-        for (int row = 0; row < ROWS; ++row) {
-            m_playerTroops[player][row].resize(COLUMNS);
+        m_playerTroops[player].resize(m_rows);
+        for (int row = 0; row < m_rows; ++row) {
+            m_playerTroops[player][row].resize(m_cols);
         }
     }
 
@@ -78,6 +90,15 @@ MapWidget::MapWidget(QWidget *parent)
 
     // Assign names and values to territories
     assignTerritoryNames();
+
+    // Build graph representation from grid (Phase 2: Dual system)
+    m_graph = new MapGraph();
+    buildGraphFromGrid();
+
+    // Debug: Verify graph was built correctly
+    qDebug() << "Graph built with" << m_graph->territoryCount() << "territories";
+    qDebug() << "Land territories:" << m_graph->countByType(TerritoryType::Land);
+    qDebug() << "Sea territories:" << m_graph->countByType(TerritoryType::Sea);
 
     // Place caesars on land tiles
     placeCaesars();
@@ -89,21 +110,21 @@ MapWidget::MapWidget(QWidget *parent)
 void MapWidget::initializeMap()
 {
     // Resize the 2D vectors
-    m_tiles.resize(ROWS);
-    m_ownership.resize(ROWS);
-    m_hasCity.resize(ROWS);
-    m_hasFortification.resize(ROWS);
-    for (int row = 0; row < ROWS; ++row) {
-        m_tiles[row].resize(COLUMNS);
-        m_ownership[row].resize(COLUMNS);
-        m_hasCity[row].resize(COLUMNS);
-        m_hasFortification[row].resize(COLUMNS);
+    m_tiles.resize(m_rows);
+    m_ownership.resize(m_rows);
+    m_hasCity.resize(m_rows);
+    m_hasFortification.resize(m_rows);
+    for (int row = 0; row < m_rows; ++row) {
+        m_tiles[row].resize(m_cols);
+        m_ownership[row].resize(m_cols);
+        m_hasCity[row].resize(m_cols);
+        m_hasFortification[row].resize(m_cols);
     }
 
     // Randomly assign each tile as land or sea
     QRandomGenerator *random = QRandomGenerator::global();
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             // 75% chance of land (green), 25% chance of sea (blue)
             m_tiles[row][col] = (random->bounded(100) < 75) ? TileType::Land : TileType::Sea;
             // Initialize as unowned
@@ -127,12 +148,12 @@ void MapWidget::paintEvent(QPaintEvent *event)
     int scoreBarHeight = 80;
 
     // Calculate tile size based on current widget size (minus menu bar and score bar)
-    m_tileWidth = width() / COLUMNS;
-    m_tileHeight = (height() - menuBarHeight - scoreBarHeight) / ROWS;
+    m_tileWidth = width() / m_cols;
+    m_tileHeight = (height() - menuBarHeight - scoreBarHeight) / m_rows;
 
     // Draw each tile (offset by menu bar height)
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             int x = col * m_tileWidth;
             int y = menuBarHeight + (row * m_tileHeight);
 
@@ -152,20 +173,61 @@ void MapWidget::paintEvent(QPaintEvent *event)
             painter.drawRect(x, y, m_tileWidth, m_tileHeight);
 
             // Draw thick colored border if square is owned by a player (query from Player objects)
-            QChar owner = getTerritoryOwnerAt(row, col);
-            if (owner != '\0') {
-                QColor ownerColor = getPlayerColor(owner);
-                painter.setPen(QPen(ownerColor, 8));  // Thicker border
-                painter.drawRect(x + 4, y + 4, m_tileWidth - 8, m_tileHeight - 8);
+            // Sea territories are never owned, so skip them
+            if (!isSeaTerritory(row, col)) {
+                QChar owner = getTerritoryOwnerAt(row, col);
+                if (owner != '\0') {
+                    QColor ownerColor = getPlayerColor(owner);
+
+                    // Darken the color if it's not this player's turn
+                    Player *ownerPlayer = nullptr;
+                    for (Player *player : m_players) {
+                        if (player->getId() == owner) {
+                            ownerPlayer = player;
+                            break;
+                        }
+                    }
+                    if (ownerPlayer && !ownerPlayer->isMyTurn()) {
+                        // Make it darker (multiply RGB by 0.65 for a dimmed effect)
+                        ownerColor = QColor(
+                            static_cast<int>(ownerColor.red() * 0.65),
+                            static_cast<int>(ownerColor.green() * 0.65),
+                            static_cast<int>(ownerColor.blue() * 0.65)
+                        );
+                    }
+
+                    painter.setPen(QPen(ownerColor, 8));  // Thicker border
+                    painter.drawRect(x + 4, y + 4, m_tileWidth - 8, m_tileHeight - 8);
+                }
             }
 
-            // Check if this territory is disputed (has pieces from multiple players)
+            // Check if this territory is disputed (has TROOPS from multiple players)
+            // Leaders alone don't count as disputed - only Infantry/Cavalry/Catapult
             bool isDisputed = false;
             QChar firstPlayer = '\0';
-            ::Position pos = {row, col};  // Use global Position type
+            QString territoryName = getTerritoryNameAt(row, col);
+
+            // Draw special highlight for selected territory (e.g., city destruction selection)
+            if (!m_highlightedTerritory.isEmpty() && territoryName == m_highlightedTerritory) {
+                painter.setPen(QPen(QColor(255, 80, 0), 10));  // Bright orange, very thick
+                painter.drawRect(x + 2, y + 2, m_tileWidth - 4, m_tileHeight - 4);
+            }
             for (Player *player : m_players) {
-                QList<GamePiece*> pieces = player->getPiecesAtPosition(pos);
-                if (!pieces.isEmpty()) {
+                QList<GamePiece*> pieces = player->getPiecesAtTerritory(territoryName);
+
+                // Check if this player has any actual troops (not just leaders)
+                bool hasTroops = false;
+                for (GamePiece *piece : pieces) {
+                    GamePiece::Type type = piece->getType();
+                    if (type == GamePiece::Type::Infantry ||
+                        type == GamePiece::Type::Cavalry ||
+                        type == GamePiece::Type::Catapult) {
+                        hasTroops = true;
+                        break;
+                    }
+                }
+
+                if (hasTroops) {
                     if (firstPlayer == '\0') {
                         firstPlayer = player->getId();
                     } else if (firstPlayer != player->getId()) {
@@ -220,9 +282,9 @@ void MapWidget::paintEvent(QPaintEvent *event)
 
             // Draw cities for all players at this position
             City *cityAtPosition = nullptr;
+            // territoryName already defined above at line 177
             for (Player *player : m_players) {
-                ::Position pos = {row, col};
-                City *city = player->getCityAtPosition(pos);
+                City *city = player->getCityAtTerritory(territoryName);
                 if (city) {
                     cityAtPosition = city;
                     break;
@@ -233,94 +295,38 @@ void MapWidget::paintEvent(QPaintEvent *event)
                 // Save painter state before drawing city
                 painter.save();
 
-                painter.setPen(Qt::black);
-                painter.setBrush(QColor(150, 100, 50)); // Brown for city
-
-                // Draw small building in top-right corner
-                int citySize = m_tileWidth / 6;
-                QRect cityRect(x + m_tileWidth - citySize - 2, y + 2, citySize, citySize);
-                painter.drawRect(cityRect);
-
-                // Draw roof (triangle)
-                QPolygon roof;
-                roof << QPoint(x + m_tileWidth - citySize - 2, y + 2)
-                     << QPoint(x + m_tileWidth - 2, y + 2)
-                     << QPoint(x + m_tileWidth - citySize/2 - 2, y - citySize/2 + 2);
-                painter.drawPolygon(roof);
-
-                // Draw fortification if present (wall around city)
-                if (cityAtPosition->isFortified()) {
-                    painter.setPen(QPen(QColor(80, 80, 80), 2)); // Dark gray thick line
-                    painter.setBrush(Qt::NoBrush);
-
-                    // Draw crenelated wall around the city icon
-                    int wallMargin = 1;
-                    QRect wallRect(x + m_tileWidth - citySize - 2 - wallMargin,
-                                 y + 2 - wallMargin,
-                                 citySize + wallMargin * 2,
-                                 citySize + wallMargin * 2);
-                    painter.drawRect(wallRect);
-
-                    // Draw crenelations (small rectangles on top)
-                    int crenelSize = citySize / 4;
-                    for (int i = 0; i < 3; ++i) {
-                        int crenelX = wallRect.left() + i * (citySize / 2);
-                        painter.fillRect(crenelX, wallRect.top() - crenelSize/2,
-                                       crenelSize, crenelSize/2, QColor(80, 80, 80));
-                    }
-                }
+                // Use the City's paint method to draw it (handles color for marked cities)
+                cityAtPosition->paint(painter, x, y, m_tileWidth, m_tileHeight);
 
                 // Restore painter state after drawing city
                 painter.restore();
             }
 
-            // Draw troop counts for all players at this tile using GamePiece classes
-            // Save painter state to prevent color bleeding
-            painter.save();
-
-            // Iterate through all players to see if they have troops here
-            for (char c = 'A'; c <= 'F'; ++c) {
-                QChar player(c);
-                if (!m_playerTroops.contains(player)) continue;
-
-                const TroopCounts &troops = m_playerTroops[player][row][col];
-                ::Position pos = {row, col};  // Use the global Position from gamepiece.h
-
-                // Use GamePiece paint methods for each troop type with counts
-                if (troops.infantry > 0) {
-                    InfantryPiece infantryPiece(player, pos);
-                    infantryPiece.paint(painter, x, y, m_tileWidth, m_tileHeight, troops.infantry);
-                }
-
-                if (troops.cavalry > 0) {
-                    CavalryPiece cavalryPiece(player, pos);
-                    cavalryPiece.paint(painter, x, y, m_tileWidth, m_tileHeight, troops.cavalry);
-                }
-
-                if (troops.catapult > 0) {
-                    CatapultPiece catapultPiece(player, pos);
-                    catapultPiece.paint(painter, x, y, m_tileWidth, m_tileHeight, troops.catapult);
-                }
-
-                if (troops.galley > 0) {
-                    GalleyPiece galleyPiece(player, pos);
-                    galleyPiece.paint(painter, x, y, m_tileWidth, m_tileHeight, troops.galley);
-                }
-            }
-
-            // Restore painter state
-            painter.restore();
+            // NOTE: Troop drawing now handled by piece-based system below (getAllPieces)
+            // The old m_playerTroops count-based system is deprecated
         }
     }
 
     // Draw roads for all players
     for (Player *player : m_players) {
         QColor playerColor = getPlayerColor(player->getId());
+
+        // Darken the color if it's not this player's turn
+        if (!player->isMyTurn()) {
+            playerColor = QColor(
+                static_cast<int>(playerColor.red() * 0.65),
+                static_cast<int>(playerColor.green() * 0.65),
+                static_cast<int>(playerColor.blue() * 0.65)
+            );
+        }
+
         painter.setPen(QPen(playerColor, 4));  // Thick line in player color
 
-        for (Road *road : player->getRoads()) {
-            ::Position from = road->getFromPosition();  // Road uses global Position
-            ::Position to = road->getToPosition();
+        // Get road segments computed on-the-fly from city positions
+        QList<QPair<QString, QString>> roadSegments = m_graph->getRoadSegments(player);
+        for (const auto &segment : roadSegments) {
+            ::Position from = territoryNameToPosition(segment.first);
+            ::Position to = territoryNameToPosition(segment.second);
 
             // Calculate center points of tiles
             int fromX = from.col * m_tileWidth + m_tileWidth / 2;
@@ -340,18 +346,24 @@ void MapWidget::paintEvent(QPaintEvent *event)
         // Get all pieces for this player
         QList<GamePiece*> allPieces = player->getAllPieces();
 
-        // Group pieces by position
-        QMap<Position, QVector<GamePiece*>> piecesAtPosition;
+        // Group pieces by territory name (not position, since pieces now use territory names)
+        QMap<QString, QVector<GamePiece*>> piecesAtTerritory;
         for (GamePiece *piece : allPieces) {
-            // Create position key
-            Position pos = piece->getPosition();
-            piecesAtPosition[pos].append(piece);
+            QString territoryName = piece->getTerritoryName();
+            if (territoryName.isEmpty()) {
+                qDebug() << "WARNING: Piece has empty territory name, skipping";
+                continue;
+            }
+            piecesAtTerritory[territoryName].append(piece);
         }
 
-        // Draw each group of pieces at their position
-        for (auto posIt = piecesAtPosition.begin(); posIt != piecesAtPosition.end(); ++posIt) {
-            Position pos = posIt.key();
-            const QVector<GamePiece*> &piecesHere = posIt.value();
+        // Draw each group of pieces at their territory
+        for (auto territoryIt = piecesAtTerritory.begin(); territoryIt != piecesAtTerritory.end(); ++territoryIt) {
+            QString territoryName = territoryIt.key();
+            const QVector<GamePiece*> &piecesHere = territoryIt.value();
+
+            // Convert territory name to position for drawing
+            Position pos = territoryNameToPosition(territoryName);
 
             int x = pos.col * m_tileWidth;
             int y = menuBarHeight + (pos.row * m_tileHeight);
@@ -377,53 +389,99 @@ void MapWidget::paintEvent(QPaintEvent *event)
                 int centerX = tileCenterX + offsetX;
                 int centerY = tileCenterY + offsetY;
 
-                // Determine piece size based on type
+                // Determine piece size and icon based on type
                 int radius;
-                if (piece->getType() == GamePiece::Type::Caesar) {
-                    radius = qMin(m_tileWidth, m_tileHeight) * 0.35;  // Larger
-                } else {
-                    radius = qMin(m_tileWidth, m_tileHeight) * 0.2;   // Smaller for generals
+                QString iconPath;
+                GamePiece::Type pieceType = piece->getType();
+
+                switch (pieceType) {
+                    case GamePiece::Type::Caesar:
+                        radius = qMin(m_tileWidth, m_tileHeight) * 0.35;
+                        iconPath = ":/images/ceasarIcon.png";
+                        break;
+                    case GamePiece::Type::General:
+                        radius = qMin(m_tileWidth, m_tileHeight) * 0.25;
+                        iconPath = ":/images/generalIcon.png";
+                        break;
+                    case GamePiece::Type::Infantry:
+                        radius = qMin(m_tileWidth, m_tileHeight) * 0.2;
+                        iconPath = ":/images/infantryIcon.png";
+                        break;
+                    case GamePiece::Type::Cavalry:
+                        radius = qMin(m_tileWidth, m_tileHeight) * 0.2;
+                        iconPath = ":/images/cavalryIcon.png";
+                        break;
+                    case GamePiece::Type::Catapult:
+                        radius = qMin(m_tileWidth, m_tileHeight) * 0.2;
+                        iconPath = ":/images/catapultIcon.png";
+                        break;
+                    case GamePiece::Type::Galley:
+                        radius = qMin(m_tileWidth, m_tileHeight) * 0.2;
+                        iconPath = ":/images/galleyIcon.png";
+                        break;
+                    default:
+                        radius = qMin(m_tileWidth, m_tileHeight) * 0.2;
+                        iconPath = ":/images/infantryIcon.png";
+                        qDebug() << "WARNING: Unknown piece type:" << static_cast<int>(pieceType);
+                        break;
                 }
 
                 // Draw as ghost if not current player's turn
                 bool isGhost = !player->isMyTurn();
-                if (isGhost) {
-                    painter.setOpacity(0.3);
-                }
 
-                // Get player color
+                // Get player color (gray for black player so icon is visible)
                 QColor playerColor = getPlayerColor(playerId);
-
-                painter.setBrush(playerColor);
-                painter.setPen(QPen(Qt::black, 2));
-                painter.drawEllipse(QPoint(centerX, centerY), radius, radius);
-
-                // Draw text inside circle
-                QColor textColor = (playerId == 'E' || playerId == 'C') ? Qt::white : Qt::black;
-                painter.setPen(textColor);
-
-                QFont font = painter.font();
-                font.setPointSize(qMax(6, static_cast<int>(radius * 0.7)));
-                font.setBold(true);
-                painter.setFont(font);
-
-                QString label;
-                if (piece->getType() == GamePiece::Type::Caesar) {
-                    label = QString(playerId);
-                } else if (piece->getType() == GamePiece::Type::General) {
-                    // For generals, get the general number
-                    GeneralPiece *general = static_cast<GeneralPiece*>(piece);
-                    label = QString::number(general->getNumber());
-                } else {
-                    // For other pieces, just show player ID
-                    label = QString(playerId);
+                if (playerId == 'E') {
+                    playerColor = QColor(128, 128, 128);  // Gray instead of black
                 }
 
-                painter.drawText(QRect(centerX - radius, centerY - radius, radius * 2, radius * 2),
-                                Qt::AlignCenter, label);
+                // Load and draw the icon
+                QPixmap icon = VoxelIcons::pixmap(iconPath, playerId);
+                if (!icon.isNull()) {
+                    // Scale icon to fit (about 70% of diameter)
+                    int baseIconSize = static_cast<int>(radius * 1.4);
 
-                if (isGhost) {
-                    painter.setOpacity(1.0);
+                    // Apply type-specific scaling
+                    // Caesar/General: 20% smaller (0.8x), Troops: 20% larger (1.2x)
+                    float typeScale = 1.0f;
+                    if (pieceType == GamePiece::Type::Caesar || pieceType == GamePiece::Type::General) {
+                        typeScale = 0.8f;
+                    } else if (pieceType == GamePiece::Type::Infantry ||
+                               pieceType == GamePiece::Type::Cavalry ||
+                               pieceType == GamePiece::Type::Catapult) {
+                        typeScale = 1.2f;
+                    }
+                    int iconSize = static_cast<int>(baseIconSize * typeScale);
+
+                    QPixmap scaledIcon = icon.scaled(iconSize, iconSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+                    // Darken icon if not current player's turn
+                    if (isGhost) {
+                        QImage image = scaledIcon.toImage().convertToFormat(QImage::Format_ARGB32);
+                        for (int y = 0; y < image.height(); ++y) {
+                            for (int x = 0; x < image.width(); ++x) {
+                                QRgb pixel = image.pixel(x, y);
+                                int r = static_cast<int>(qRed(pixel) * 0.65);
+                                int g = static_cast<int>(qGreen(pixel) * 0.65);
+                                int b = static_cast<int>(qBlue(pixel) * 0.65);
+                                image.setPixel(x, y, qRgba(r, g, b, qAlpha(pixel)));
+                            }
+                        }
+                        scaledIcon = QPixmap::fromImage(image);
+                    }
+
+                    // Draw flat oval pedestal at bottom of icon (35% height, 80% width)
+                    int ovalHeight = static_cast<int>(scaledIcon.height() * 0.35);
+                    int ovalWidth = static_cast<int>(radius * 0.8);
+                    int ovalCenterY = centerY + scaledIcon.height() / 2 - ovalHeight / 2;
+                    painter.setBrush(playerColor);
+                    painter.setPen(QPen(Qt::black, 2));
+                    painter.drawEllipse(QPoint(centerX, ovalCenterY), ovalWidth, ovalHeight / 2);
+
+                    // Draw the icon centered above the pedestal
+                    int iconX = centerX - scaledIcon.width() / 2;
+                    int iconY = centerY - scaledIcon.height() / 2;
+                    painter.drawPixmap(iconX, iconY, scaledIcon);
                 }
             }
         }
@@ -435,16 +493,16 @@ void MapWidget::paintEvent(QPaintEvent *event)
     Q_UNUSED(m_draggedPiece);
 
     // Draw player scores at the bottom
-    int scoreY = menuBarHeight + (ROWS * m_tileHeight);
-    int cellWidth = width() / 6;
+    int scoreY = menuBarHeight + (m_rows * m_tileHeight);
+    int numPlayers = m_players.size() > 0 ? m_players.size() : 1;
+    int cellWidth = width() / numPlayers;
     int cellHeight = scoreBarHeight - 10;
 
-    const QString players = "ABCDEF";
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < m_players.size(); ++i) {
         int x = i * cellWidth;
         int y = scoreY + 5;
 
-        QChar player = players[i];
+        QChar player = m_players[i]->getId();
 
         // Get player color (dark)
         QColor playerColorDark = getPlayerColor(player);
@@ -486,6 +544,83 @@ void MapWidget::paintEvent(QPaintEvent *event)
         QRect scoreRect(x + 5, y + cellHeight / 2, cellWidth - 10, cellHeight / 2);
         painter.drawText(scoreRect, Qt::AlignCenter, QString::number(m_scores[player]));
     }
+
+    // === Graph Debug Visualization (Phase 2) ===
+    if (m_graphDebugMode && m_graph) {
+        painter.save();
+
+        // Draw territory boundaries (polygons)
+        // Draw neighbor connections (lines between centroids)
+        QList<QString> territoryNames = m_graph->getTerritoryNames();
+        painter.setPen(QPen(QColor(255, 165, 0), 1));  // Orange lines
+        QSet<QString> drawnConnections;  // Avoid drawing each edge twice
+
+        for (const QString &name : territoryNames) {
+            QPointF centroid = m_graph->getCentroid(name);
+            QPointF offsetCentroid(centroid.x(), centroid.y() + menuBarHeight);
+
+            QList<QString> neighbors = m_graph->getNeighbors(name);
+            for (const QString &neighbor : neighbors) {
+                // Create unique key for this edge (alphabetically sorted)
+                QString edgeKey = (name < neighbor)
+                    ? name + "_" + neighbor
+                    : neighbor + "_" + name;
+
+                if (!drawnConnections.contains(edgeKey)) {
+                    drawnConnections.insert(edgeKey);
+
+                    QPointF neighborCentroid = m_graph->getCentroid(neighbor);
+                    QPointF offsetNeighborCentroid(neighborCentroid.x(), neighborCentroid.y() + menuBarHeight);
+                    painter.drawLine(offsetCentroid, offsetNeighborCentroid);
+                }
+            }
+        }
+
+        // Draw centroids (small circles)
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(255, 0, 0));  // Red dots
+        for (const QString &name : territoryNames) {
+            QPointF centroid = m_graph->getCentroid(name);
+            QPointF offsetCentroid(centroid.x(), centroid.y() + menuBarHeight);
+            painter.drawEllipse(offsetCentroid, 3, 3);
+        }
+
+        // Draw territory names from graph (in small yellow text)
+        painter.setPen(QColor(255, 255, 0));  // Yellow text
+        QFont debugFont = painter.font();
+        debugFont.setPointSize(7);
+        painter.setFont(debugFont);
+
+        for (const QString &name : territoryNames) {
+            QPointF centroid = m_graph->getCentroid(name);
+            QPointF offsetCentroid(centroid.x(), centroid.y() + menuBarHeight);
+
+            // Draw name slightly offset from centroid
+            painter.drawText(QPointF(offsetCentroid.x() + 5, offsetCentroid.y() - 5), name);
+        }
+
+        // Draw debug info in corner
+        painter.setPen(Qt::white);
+        painter.setBrush(QColor(0, 0, 0, 180));  // Semi-transparent black background
+        QRect infoBox(10, menuBarHeight + 10, 250, 80);
+        painter.drawRect(infoBox);
+
+        painter.setPen(Qt::yellow);
+        QFont infoFont = painter.font();
+        infoFont.setPointSize(9);
+        painter.setFont(infoFont);
+
+        QString debugInfo = QString("GRAPH DEBUG MODE\n"
+                                    "Territories: %1\n"
+                                    "Land: %2\n"
+                                    "Sea: %3")
+            .arg(m_graph->territoryCount())
+            .arg(m_graph->countByType(TerritoryType::Land))
+            .arg(m_graph->countByType(TerritoryType::Sea));
+        painter.drawText(infoBox.adjusted(5, 5, -5, -5), Qt::AlignLeft | Qt::AlignVCenter, debugInfo);
+
+        painter.restore();
+    }
 }
 
 void MapWidget::placeCaesars()
@@ -494,8 +629,8 @@ void MapWidget::placeCaesars()
 
     // Collect all land tiles
     QVector<Position> landTiles;
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             if (m_tiles[row][col] == TileType::Land) {
                 landTiles.append({row, col});
             }
@@ -585,16 +720,16 @@ void MapWidget::assignTerritoryNames()
     std::shuffle(fishNames.begin(), fishNames.end(), *random);
 
     // Resize territories array
-    m_territories.resize(ROWS);
-    for (int row = 0; row < ROWS; ++row) {
-        m_territories[row].resize(COLUMNS);
+    m_territories.resize(m_rows);
+    for (int row = 0; row < m_rows; ++row) {
+        m_territories[row].resize(m_cols);
     }
 
     // Assign names and values
     int animalIndex = 0;
     int fishIndex = 0;
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             if (m_tiles[row][col] == TileType::Land) {
                 // Assign unique animal name
                 if (animalIndex < animalNames.size()) {
@@ -623,8 +758,8 @@ void MapWidget::assignTerritoryNames()
 
 bool MapWidget::isInsidePiece(const QPoint &pos, const Position &piecePos, int radius) const
 {
-    int tileWidth = width() / COLUMNS;
-    int tileHeight = height() / ROWS;
+    int tileWidth = width() / m_cols;
+    int tileHeight = height() / m_rows;
 
     int x = piecePos.col * tileWidth;
     int y = piecePos.row * tileHeight;
@@ -715,8 +850,42 @@ QVector<MapWidget::Piece*> MapWidget::getPiecesAtPosition(const Position &pos, Q
 
 void MapWidget::mousePressEvent(QMouseEvent *event)
 {
-    Q_UNUSED(event);
-    // Mouse dragging removed - piece movement now handled by PlayerInfoWidget context menus
+    // Handle right-click for territory movement menu
+    if (event->button() == Qt::RightButton) {
+        // Accept the event to prevent contextMenuEvent from also firing
+        event->accept();
+
+        if (m_playerInfoWidget) {
+            // Get menu bar height
+            int menuBarHeight = m_menuBar ? m_menuBar->height() : 0;
+
+            // Calculate which tile was clicked (adjust for menu bar)
+            int clickX = event->pos().x();
+            int clickY = event->pos().y() - menuBarHeight;
+
+            int col = clickX / m_tileWidth;
+            int row = clickY / m_tileHeight;
+
+            // Check if click is within valid map bounds
+            if (row >= 0 && row < m_rows && col >= 0 && col < m_cols) {
+                QString territoryName = getTerritoryNameAt(row, col);
+
+                // Get current player
+                QChar currentPlayer = '\0';
+                if (m_currentPlayerIndex >= 0 && m_currentPlayerIndex < m_players.size()) {
+                    currentPlayer = m_players[m_currentPlayerIndex]->getId();
+                }
+
+                if (currentPlayer != '\0' && m_playerInfoWidget) {
+                    // Convert click position to global screen coordinates for menu
+                    QPoint globalPos = mapToGlobal(event->pos());
+
+                    // Delegate to PlayerInfoWidget to handle the right-click
+                    m_playerInfoWidget->handleTerritoryRightClick(territoryName, globalPos, currentPlayer);
+                }
+            }
+        }
+    }
 }
 
 void MapWidget::mouseMoveEvent(QMouseEvent *event)
@@ -733,8 +902,9 @@ void MapWidget::mouseReleaseEvent(QMouseEvent *event)
 
 void MapWidget::contextMenuEvent(QContextMenuEvent *event)
 {
-    Q_UNUSED(event);
-    // Context menus removed - turn management now handled by PlayerInfoWidget
+    // Right-click context menus are handled by mousePressEvent -> handleTerritoryRightClick
+    // This prevents duplicate menus from appearing
+    event->accept();
 }
 
 bool MapWidget::event(QEvent *event)
@@ -746,7 +916,7 @@ bool MapWidget::event(QEvent *event)
         int col = helpEvent->pos().x() / m_tileWidth;
         int row = helpEvent->pos().y() / m_tileHeight;
 
-        if (row >= 0 && row < ROWS && col >= 0 && col < COLUMNS) {
+        if (row >= 0 && row < m_rows && col >= 0 && col < m_cols) {
             ::Position pos = {row, col};
             QString territoryName = getTerritoryNameAt(row, col);
 
@@ -765,7 +935,7 @@ bool MapWidget::event(QEvent *event)
             bool hasCity = false;
             bool isFortified = false;
             for (Player *player : m_players) {
-                City *city = player->getCityAtPosition(pos);
+                City *city = player->getCityAtTerritory(territoryName);
                 if (city) {
                     hasCity = true;
                     isFortified = city->isFortified();
@@ -779,7 +949,7 @@ bool MapWidget::event(QEvent *event)
             // Collect all pieces at this position from all players
             bool foundPieces = false;
             for (Player *player : m_players) {
-                QList<GamePiece*> piecesHere = player->getPiecesAtPosition(pos);
+                QList<GamePiece*> piecesHere = player->getPiecesAtTerritory(territoryName);
 
                 if (!piecesHere.isEmpty()) {
                     foundPieces = true;
@@ -929,8 +1099,8 @@ QMap<QChar, int> MapWidget::calculateScores() const
     }
 
     // Sum up territory values for each player
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             QChar owner = m_ownership[row][col];
             if (owner != '\0') {
                 scores[owner] += m_territories[row][col].value;
@@ -943,7 +1113,7 @@ QMap<QChar, int> MapWidget::calculateScores() const
 
 QString MapWidget::getTerritoryNameAt(int row, int col) const
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return "Off Board";
     }
 
@@ -952,7 +1122,7 @@ QString MapWidget::getTerritoryNameAt(int row, int col) const
 
 int MapWidget::getTerritoryValueAt(int row, int col) const
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return 0;
     }
 
@@ -961,7 +1131,7 @@ int MapWidget::getTerritoryValueAt(int row, int col) const
 
 bool MapWidget::isSeaTerritory(int row, int col) const
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return false;
     }
 
@@ -982,8 +1152,8 @@ QList<Position> MapWidget::getAdjacentSeaTerritories(const Position &pos) const
 
     for (const Position &adjPos : adjacentPositions) {
         // Check if position is valid and is a sea territory
-        if (adjPos.row >= 0 && adjPos.row < ROWS &&
-            adjPos.col >= 0 && adjPos.col < COLUMNS &&
+        if (adjPos.row >= 0 && adjPos.row < m_rows &&
+            adjPos.col >= 0 && adjPos.col < m_cols &&
             isSeaTerritory(adjPos.row, adjPos.col)) {
             seaTerritories.append(adjPos);
         }
@@ -999,8 +1169,8 @@ QVector<MapWidget::HomeProvinceInfo> MapWidget::getRandomHomeProvinces()
 
     // Collect all land tiles that are adjacent to at least one sea territory
     QVector<Position> coastalLandTiles;
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             if (m_tiles[row][col] == TileType::Land) {
                 Position pos = {row, col};
                 // Check if this land tile is adjacent to any sea territory
@@ -1038,7 +1208,7 @@ QVector<MapWidget::HomeProvinceInfo> MapWidget::getRandomHomeProvinces()
 
 QChar MapWidget::getTerritoryOwnerAt(int row, int col) const
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return '\0';
     }
 
@@ -1055,14 +1225,12 @@ QChar MapWidget::getTerritoryOwnerAt(int row, int col) const
 
 bool MapWidget::hasEnemyPiecesAt(int row, int col, QChar currentPlayer) const
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return false;
     }
 
-    // Create Position from common.h
-    ::Position pos;
-    pos.row = row;
-    pos.col = col;
+    // Get territory name at this location
+    QString territoryName = getTerritoryNameAt(row, col);
 
     // Check all players except the current player
     for (Player *player : m_players) {
@@ -1070,8 +1238,8 @@ bool MapWidget::hasEnemyPiecesAt(int row, int col, QChar currentPlayer) const
             continue;
         }
 
-        // Check if this player has any pieces at this position
-        QList<GamePiece*> pieces = player->getPiecesAtPosition(pos);
+        // Check if this player has any pieces at this territory
+        QList<GamePiece*> pieces = player->getPiecesAtTerritory(territoryName);
         if (!pieces.isEmpty()) {
             return true;
         }
@@ -1110,7 +1278,7 @@ void MapWidget::dropEvent(QDropEvent *event)
     int row = dropPos.y() / m_tileHeight;
 
     // Make sure drop is within bounds
-    if (col < 0 || col >= COLUMNS || row < 0 || row >= ROWS) {
+    if (col < 0 || col >= m_cols || row < 0 || row >= m_rows) {
         return;
     }
 
@@ -1160,9 +1328,30 @@ void MapWidget::dropEvent(QDropEvent *event)
             return;
         }
 
-        // Place the city
+        // Find the player who owns this territory
+        Player *owningPlayer = nullptr;
+        for (Player *player : m_players) {
+            if (player->getId() == owner) {
+                owningPlayer = player;
+                break;
+            }
+        }
+
+        if (!owningPlayer) {
+            qDebug() << "Could not find player" << owner;
+            return;
+        }
+
+        // Place the city on the map
         m_hasCity[row][col] = true;
-        qDebug() << "Placed city at row:" << row << "col:" << col;
+
+        // Create City object and add to player
+        Position pos{row, col};
+        QString territoryName = m_territories[row][col].name;
+        City *city = new City(owner, pos, territoryName, false, owningPlayer);
+        owningPlayer->addCity(city);
+
+        qDebug() << "Placed city at row:" << row << "col:" << col << "territory:" << territoryName;
 
         emit itemPlaced(itemType);
         event->acceptProposedAction();
@@ -1186,9 +1375,35 @@ void MapWidget::dropEvent(QDropEvent *event)
             return;
         }
 
-        // Place the fortification
+        // Find the player who owns this city
+        Player *owningPlayer = nullptr;
+        for (Player *player : m_players) {
+            if (player->getId() == owner) {
+                owningPlayer = player;
+                break;
+            }
+        }
+
+        if (!owningPlayer) {
+            qDebug() << "Could not find player" << owner;
+            return;
+        }
+
+        // Find the city at this position and fortify it
+        QString territoryName = m_territories[row][col].name;
+        QList<City*> citiesAtTerritory = owningPlayer->getCitiesAtTerritory(territoryName);
+        if (citiesAtTerritory.isEmpty()) {
+            qDebug() << "ERROR: City exists on map but not in player's city list at" << territoryName;
+            return;
+        }
+
+        // Fortify the city
+        City *city = citiesAtTerritory.first();
+        city->setFortified(true);
+
+        // Place the fortification on the map
         m_hasFortification[row][col] = true;
-        qDebug() << "Placed fortification at row:" << row << "col:" << col;
+        qDebug() << "Placed fortification at row:" << row << "col:" << col << "territory:" << territoryName;
 
         emit itemPlaced(itemType);
         event->acceptProposedAction();
@@ -1214,19 +1429,33 @@ void MapWidget::createMenuBar()
     );
     connect(saveAction, &QAction::triggered, this, &MapWidget::saveGame);
 
-    QAction *loadAction = fileMenu->addAction(
-        QApplication::style()->standardIcon(QStyle::SP_DialogOpenButton),
-        "&Load Game..."
-    );
-    connect(loadAction, &QAction::triggered, this, &MapWidget::loadGame);
-
     fileMenu->addSeparator();
 
     QAction *exitAction = fileMenu->addAction(
         QApplication::style()->standardIcon(QStyle::SP_DialogCloseButton),
         "E&xit"
     );
-    connect(exitAction, &QAction::triggered, qApp, &QApplication::quit);
+    connect(exitAction, &QAction::triggered, this, &MapWidget::close);
+
+    // View menu (for debug options)
+    QMenu *viewMenu = m_menuBar->addMenu("&View");
+
+    QAction *showPlayerViewerAction = viewMenu->addAction("Show &Player Viewer");
+    connect(showPlayerViewerAction, &QAction::triggered, this, [this]() {
+        if (m_playerInfoWidget) {
+            m_playerInfoWidget->show();
+            m_playerInfoWidget->raise();
+            m_playerInfoWidget->activateWindow();
+        }
+    });
+
+    viewMenu->addSeparator();
+
+    QAction *graphDebugAction = viewMenu->addAction("Show &Graph Debug Overlay");
+    graphDebugAction->setCheckable(true);
+    graphDebugAction->setChecked(false);
+    graphDebugAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
+    connect(graphDebugAction, &QAction::toggled, this, &MapWidget::setGraphDebugMode);
 
     // Help menu
     QMenu *helpMenu = m_menuBar->addMenu("&Help");
@@ -1255,12 +1484,16 @@ void MapWidget::resizeEvent(QResizeEvent *event)
 void MapWidget::closeEvent(QCloseEvent *event)
 {
     // Warn user about losing game progress
-    QMessageBox::StandardButton reply;
-    reply = QMessageBox::warning(this, "Exit Game",
-                                "Closing the map will exit the game.\n\n"
-                                "All unsaved progress will be lost!\n\n"
-                                "Do you want to save your game before exiting?",
-                                QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    QMessageBox msgBox(this);
+    msgBox.setWindowTitle("Exit Game");
+    msgBox.setText("Closing the map will exit the game.\n\n"
+                   "All unsaved progress will be lost!\n\n"
+                   "Do you want to save your game before exiting?");
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+    msgBox.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    msgBox.setDefaultButton(QMessageBox::Save);
+
+    int reply = msgBox.exec();
 
     if (reply == QMessageBox::Save) {
         // Try to save the game
@@ -1271,12 +1504,15 @@ void MapWidget::closeEvent(QCloseEvent *event)
             qApp->quit();
         } else {
             // Save was blocked due to mid-turn, ask if they still want to exit
-            QMessageBox::StandardButton confirmExit;
-            confirmExit = QMessageBox::question(this, "Exit Without Saving",
-                                                "Cannot save mid-turn.\n\n"
-                                                "Do you still want to exit and lose your progress?",
-                                                QMessageBox::Yes | QMessageBox::No);
-            if (confirmExit == QMessageBox::Yes) {
+            QMessageBox confirmBox(this);
+            confirmBox.setWindowTitle("Exit Without Saving");
+            confirmBox.setText("Cannot save mid-turn.\n\n"
+                               "Do you still want to exit and lose your progress?");
+            confirmBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+            confirmBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+            confirmBox.setDefaultButton(QMessageBox::No);
+
+            if (confirmBox.exec() == QMessageBox::Yes) {
                 event->accept();
                 qApp->quit();
             } else {
@@ -1293,13 +1529,43 @@ void MapWidget::closeEvent(QCloseEvent *event)
     }
 }
 
+void MapWidget::setPlayers(const QList<Player*> &players)
+{
+    m_players = players;
+
+    // Connect to each player's turn signals to update border colors when turn state changes
+    for (Player *player : m_players) {
+        connect(player, &Player::turnStarted, this, [this]() {
+            update();  // Trigger repaint to update border colors
+        });
+        connect(player, &Player::turnEnded, this, [this]() {
+            update();  // Trigger repaint to update border colors
+        });
+    }
+}
+
+void MapWidget::setHighlightedTerritory(const QString &territoryName)
+{
+    m_highlightedTerritory = territoryName;
+    update();
+}
+
+void MapWidget::clearHighlightedTerritory()
+{
+    m_highlightedTerritory.clear();
+    update();
+}
+
 void MapWidget::saveGame()
 {
     // Check if we're at the start of a turn
     if (!m_isAtStartOfTurn) {
-        QMessageBox::warning(this, "Cannot Save",
-                           "You can only save at the start of a player's turn.\n"
-                           "Please finish the current turn before saving.");
+        QMessageBox msgBox(this);
+        msgBox.setWindowTitle("Cannot Save");
+        msgBox.setText("You can only save at the start of a player's turn.\n"
+                       "Please finish the current turn before saving.");
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+        msgBox.exec();
         return;
     }
 
@@ -1328,8 +1594,8 @@ void MapWidget::saveGame()
 
     // Save map state (territories with their names and values)
     QJsonArray territoriesArray;
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             QJsonObject territoryObj;
             territoryObj["row"] = row;
             territoryObj["col"] = col;
@@ -1347,9 +1613,13 @@ void MapWidget::saveGame()
         QJsonObject playerObj;
         playerObj["id"] = QString(player->getId());
         playerObj["wallet"] = player->getWallet();
-        playerObj["homeRow"] = player->getHomeProvince().row;
-        playerObj["homeCol"] = player->getHomeProvince().col;
-        playerObj["homeName"] = player->getHomeProvinceName();
+
+        // Convert home territory name to position for backward compatibility with save files
+        QString homeName = player->getHomeProvinceName();
+        Position homePos = territoryNameToPosition(homeName);
+        playerObj["homeRow"] = homePos.row;
+        playerObj["homeCol"] = homePos.col;
+        playerObj["homeName"] = homeName;
 
         // Save owned territories
         QJsonArray territoriesArray;
@@ -1363,8 +1633,6 @@ void MapWidget::saveGame()
         for (CaesarPiece *caesar : player->getCaesars()) {
             QJsonObject caesarObj;
             caesarObj["serialNumber"] = caesar->getSerialNumber();
-            caesarObj["row"] = caesar->getPosition().row;
-            caesarObj["col"] = caesar->getPosition().col;
             caesarObj["territory"] = caesar->getTerritoryName();
             caesarObj["movesRemaining"] = caesar->getMovesRemaining();
             caesarObj["onGalley"] = caesar->getOnGalley();
@@ -1378,8 +1646,7 @@ void MapWidget::saveGame()
 
             // Save last territory
             if (caesar->hasLastTerritory()) {
-                caesarObj["lastTerritoryRow"] = caesar->getLastTerritory().row;
-                caesarObj["lastTerritoryCol"] = caesar->getLastTerritory().col;
+                caesarObj["lastTerritoryName"] = caesar->getLastTerritoryName();
             }
 
             caesarsArray.append(caesarObj);
@@ -1392,8 +1659,6 @@ void MapWidget::saveGame()
             QJsonObject generalObj;
             generalObj["serialNumber"] = general->getSerialNumber();
             generalObj["number"] = general->getNumber();
-            generalObj["row"] = general->getPosition().row;
-            generalObj["col"] = general->getPosition().col;
             generalObj["territory"] = general->getTerritoryName();
             generalObj["movesRemaining"] = general->getMovesRemaining();
             generalObj["onGalley"] = general->getOnGalley();
@@ -1407,8 +1672,7 @@ void MapWidget::saveGame()
 
             // Save last territory
             if (general->hasLastTerritory()) {
-                generalObj["lastTerritoryRow"] = general->getLastTerritory().row;
-                generalObj["lastTerritoryCol"] = general->getLastTerritory().col;
+                generalObj["lastTerritoryName"] = general->getLastTerritoryName();
             }
 
             generalsArray.append(generalObj);
@@ -1422,8 +1686,6 @@ void MapWidget::saveGame()
             generalObj["serialNumber"] = general->getSerialNumber();
             generalObj["originalPlayer"] = QString(general->getPlayer());
             generalObj["number"] = general->getNumber();
-            generalObj["row"] = general->getPosition().row;
-            generalObj["col"] = general->getPosition().col;
             generalObj["territory"] = general->getTerritoryName();
             generalObj["movesRemaining"] = general->getMovesRemaining();
             generalObj["onGalley"] = general->getOnGalley();
@@ -1436,8 +1698,6 @@ void MapWidget::saveGame()
         for (InfantryPiece *infantry : player->getInfantry()) {
             QJsonObject infantryObj;
             infantryObj["serialNumber"] = infantry->getSerialNumber();
-            infantryObj["row"] = infantry->getPosition().row;
-            infantryObj["col"] = infantry->getPosition().col;
             infantryObj["territory"] = infantry->getTerritoryName();
             infantryObj["movesRemaining"] = infantry->getMovesRemaining();
             infantryObj["onGalley"] = infantry->getOnGalley();
@@ -1450,8 +1710,6 @@ void MapWidget::saveGame()
         for (CavalryPiece *cavalry : player->getCavalry()) {
             QJsonObject cavalryObj;
             cavalryObj["serialNumber"] = cavalry->getSerialNumber();
-            cavalryObj["row"] = cavalry->getPosition().row;
-            cavalryObj["col"] = cavalry->getPosition().col;
             cavalryObj["territory"] = cavalry->getTerritoryName();
             cavalryObj["movesRemaining"] = cavalry->getMovesRemaining();
             cavalryObj["onGalley"] = cavalry->getOnGalley();
@@ -1464,8 +1722,6 @@ void MapWidget::saveGame()
         for (CatapultPiece *catapult : player->getCatapults()) {
             QJsonObject catapultObj;
             catapultObj["serialNumber"] = catapult->getSerialNumber();
-            catapultObj["row"] = catapult->getPosition().row;
-            catapultObj["col"] = catapult->getPosition().col;
             catapultObj["territory"] = catapult->getTerritoryName();
             catapultObj["movesRemaining"] = catapult->getMovesRemaining();
             catapultObj["onGalley"] = catapult->getOnGalley();
@@ -1478,8 +1734,6 @@ void MapWidget::saveGame()
         for (GalleyPiece *galley : player->getGalleys()) {
             QJsonObject galleyObj;
             galleyObj["serialNumber"] = galley->getSerialNumber();
-            galleyObj["row"] = galley->getPosition().row;
-            galleyObj["col"] = galley->getPosition().col;
             galleyObj["territory"] = galley->getTerritoryName();
             galleyObj["movesRemaining"] = galley->getMovesRemaining();
 
@@ -1492,8 +1746,12 @@ void MapWidget::saveGame()
 
             // Save last territory
             if (galley->hasLastTerritory()) {
-                galleyObj["lastTerritoryRow"] = galley->getLastTerritory().row;
-                galleyObj["lastTerritoryCol"] = galley->getLastTerritory().col;
+                galleyObj["lastTerritoryName"] = galley->getLastTerritoryName();
+            }
+
+            // Save last sea zone (for beach positioning)
+            if (galley->hasLastSeaZone()) {
+                galleyObj["lastSeaZone"] = galley->getLastSeaZone();
             }
 
             galleysArray.append(galleyObj);
@@ -1508,25 +1766,21 @@ void MapWidget::saveGame()
             cityObj["col"] = city->getPosition().col;
             cityObj["territory"] = city->getTerritoryName();
             cityObj["isFortified"] = city->isFortified();
+            cityObj["markedForDestruction"] = city->isMarkedForDestruction();
             citiesArray.append(cityObj);
         }
         playerObj["cities"] = citiesArray;
 
-        // Save Roads
-        QJsonArray roadsArray;
-        for (Road *road : player->getRoads()) {
-            QJsonObject roadObj;
-            roadObj["fromRow"] = road->getFromPosition().row;
-            roadObj["fromCol"] = road->getFromPosition().col;
-            roadObj["toRow"] = road->getToPosition().row;
-            roadObj["toCol"] = road->getToPosition().col;
-            roadsArray.append(roadObj);
-        }
-        playerObj["roads"] = roadsArray;
+        // Roads are not saved - they are automatically generated from cities
 
         playersArray.append(playerObj);
     }
     gameState["players"] = playersArray;
+
+    // Save graph data under "graph" key
+    if (m_graph) {
+        gameState["graph"] = m_graph->saveToJsonObject();
+    }
 
     // Write to file
     QJsonDocument doc(gameState);
@@ -1534,11 +1788,17 @@ void MapWidget::saveGame()
     if (file.open(QIODevice::WriteOnly)) {
         file.write(doc.toJson());
         file.close();
-        QMessageBox::information(this, "Game Saved",
-                               QString("Game saved successfully to:\n%1").arg(fileName));
+        QMessageBox msgBox(this);
+        msgBox.setWindowTitle("Game Saved");
+        msgBox.setText(QString("Game saved successfully to:\n%1").arg(fileName));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+        msgBox.exec();
     } else {
-        QMessageBox::critical(this, "Save Failed",
-                            QString("Failed to save game to:\n%1").arg(fileName));
+        QMessageBox msgBox(this);
+        msgBox.setWindowTitle("Save Failed");
+        msgBox.setText(QString("Failed to save game to:\n%1").arg(fileName));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+        msgBox.exec();
     }
 }
 
@@ -1564,8 +1824,11 @@ void MapWidget::loadGame()
 
     QFile file(fileName);
     if (!file.open(QIODevice::ReadOnly)) {
-        QMessageBox::critical(this, "Load Failed",
-                            QString("Failed to open file:\n%1").arg(fileName));
+        QMessageBox msgBox(this);
+        msgBox.setWindowTitle("Load Failed");
+        msgBox.setText(QString("Failed to open file:\n%1").arg(fileName));
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+        msgBox.exec();
         return;
     }
 
@@ -1574,14 +1837,20 @@ void MapWidget::loadGame()
 
     QJsonDocument doc = QJsonDocument::fromJson(data);
     if (doc.isNull() || !doc.isObject()) {
-        QMessageBox::critical(this, "Load Failed",
-                            "Invalid save file format.");
+        QMessageBox msgBox(this);
+        msgBox.setWindowTitle("Load Failed");
+        msgBox.setText("Invalid save file format.");
+        msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+        msgBox.exec();
         return;
     }
 
-    QMessageBox::information(this, "Load Not Implemented",
-                           "Loading games is not yet fully implemented.\n"
-                           "This will require recreating the entire game state.");
+    QMessageBox msgBox(this);
+    msgBox.setWindowTitle("Load Not Implemented");
+    msgBox.setText("Loading games is not yet fully implemented.\n"
+                   "This will require recreating the entire game state.");
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+    msgBox.exec();
 
     // TODO: Implement full game state restoration
     // This is complex because we need to:
@@ -1594,32 +1863,36 @@ void MapWidget::loadGame()
 
 void MapWidget::showAbout()
 {
-    QMessageBox::about(this, "About Conquest of the Empire",
-                      "<h3>Conquest of the Empire</h3>"
-                      "<p>A strategic board game of territorial conquest.</p>"
-                      "<p><b>Game Features:</b></p>"
-                      "<ul>"
-                      "<li>6 Player support (A-F)</li>"
-                      "<li>Multiple unit types: Caesar, Generals, Infantry, Cavalry, Catapults, Galleys</li>"
-                      "<li>Territory control and taxation</li>"
-                      "<li>Cities, roads, and fortifications</li>"
-                      "<li>Combat system with general capture and ransom</li>"
-                      "<li>Economic management</li>"
-                      "</ul>"
-                      "<p><b>How to Play:</b></p>"
-                      "<ul>"
-                      "<li>Move your pieces by dragging them on the map</li>"
-                      "<li>Right-click pieces for context menus with special actions</li>"
-                      "<li>Collect taxes from owned territories at the end of your turn</li>"
-                      "<li>Purchase new units and buildings with your wealth</li>"
-                      "<li>Capture enemy generals and negotiate ransoms</li>"
-                      "</ul>"
-                      "<p>Developed with Qt C++</p>");
+    QMessageBox msgBox(this);
+    msgBox.setWindowTitle("About Conquest of the Empire");
+    msgBox.setTextFormat(Qt::RichText);
+    msgBox.setText("<h3>Conquest of the Empire</h3>"
+                   "<p>A strategic board game of territorial conquest.</p>"
+                   "<p><b>Game Features:</b></p>"
+                   "<ul>"
+                   "<li>6 Player support (A-F)</li>"
+                   "<li>Multiple unit types: Caesar, Generals, Infantry, Cavalry, Catapults, Galleys</li>"
+                   "<li>Territory control and taxation</li>"
+                   "<li>Cities, roads, and fortifications</li>"
+                   "<li>Combat system with general capture and ransom</li>"
+                   "<li>Economic management</li>"
+                   "</ul>"
+                   "<p><b>How to Play:</b></p>"
+                   "<ul>"
+                   "<li>Move your pieces by dragging them on the map</li>"
+                   "<li>Right-click pieces for context menus with special actions</li>"
+                   "<li>Collect taxes from owned territories at the end of your turn</li>"
+                   "<li>Purchase new units and buildings with your wealth</li>"
+                   "<li>Capture enemy generals and negotiate ransoms</li>"
+                   "</ul>"
+                   "<p>Developed with Qt C++</p>");
+    msgBox.setIconPixmap(VoxelIcons::dialogPixmap(":/images/coeIcon.png"));
+    msgBox.exec();
 }
 
 void MapWidget::setTerritoryAt(int row, int col, const QString &name, int value, bool isLand)
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return;
     }
 
@@ -1630,7 +1903,7 @@ void MapWidget::setTerritoryAt(int row, int col, const QString &name, int value,
 
 void MapWidget::removeCityAt(int row, int col)
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return;
     }
 
@@ -1640,7 +1913,7 @@ void MapWidget::removeCityAt(int row, int col)
 
 void MapWidget::removeFortificationAt(int row, int col)
 {
-    if (row < 0 || row >= ROWS || col < 0 || col >= COLUMNS) {
+    if (row < 0 || row >= m_rows || col < 0 || col >= m_cols) {
         return;
     }
 
@@ -1648,11 +1921,45 @@ void MapWidget::removeFortificationAt(int row, int col)
     qDebug() << "Removed fortification at grid position (" << row << "," << col << ")";
 }
 
+void MapWidget::setMapSize(int rows, int cols)
+{
+    m_rows = rows;
+    m_cols = cols;
+
+    // Resize all 2D data structures
+    m_tiles.resize(m_rows);
+    m_territories.resize(m_rows);
+    m_ownership.resize(m_rows);
+    m_hasCity.resize(m_rows);
+    m_hasFortification.resize(m_rows);
+
+    for (int row = 0; row < m_rows; ++row) {
+        m_tiles[row].resize(m_cols);
+        m_territories[row].resize(m_cols);
+        m_ownership[row].resize(m_cols);
+        m_hasCity[row].resize(m_cols);
+        m_hasFortification[row].resize(m_cols);
+    }
+
+    // Resize troop grids for all players
+    for (char c = 'A'; c <= 'F'; ++c) {
+        QChar player(c);
+        m_playerTroops[player].resize(m_rows);
+        for (int row = 0; row < m_rows; ++row) {
+            m_playerTroops[player][row].resize(m_cols);
+        }
+    }
+
+    // Update minimum size
+    int scoreBarHeight = 80;
+    setMinimumSize(m_cols * m_tileWidth, m_rows * m_tileHeight + (m_menuBar ? m_menuBar->height() : 25) + scoreBarHeight);
+}
+
 void MapWidget::clearMap()
 {
     // Clear territories
-    for (int row = 0; row < ROWS; ++row) {
-        for (int col = 0; col < COLUMNS; ++col) {
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
             m_territories[row][col].name = "";
             m_territories[row][col].value = 0;
             m_tiles[row][col] = TileType::Land;
@@ -1669,138 +1976,103 @@ void MapWidget::updateScores(const QMap<QChar, int> &scores)
     update();  // Trigger repaint to show updated scores
 }
 
-QList<Position> MapWidget::getTerritoriesConnectedByRoad(const Position &startPos, QChar playerId)
+// === Graph-based Map System (Phase 2) ===
+
+void MapWidget::buildGraphFromGrid()
 {
-    QList<Position> connectedTerritories;
-
-    // Find the player
-    Player *player = nullptr;
-    for (Player *p : m_players) {
-        if (p->getId() == playerId) {
-            player = p;
-            break;
-        }
-    }
-
-    if (!player) {
-        return connectedTerritories;
-    }
-
-    // Use breadth-first search to find all territories connected by roads
-    QList<Position> toVisit;
-    QSet<QString> visited;  // Use position string as key (row,col)
-
-    toVisit.append(startPos);
-    visited.insert(QString("%1,%2").arg(startPos.row).arg(startPos.col));
-
-    while (!toVisit.isEmpty()) {
-        Position current = toVisit.takeFirst();
-
-        // Look through all roads for this player
-        for (Road *road : player->getRoads()) {
-            ::Position from = road->getFromPosition();  // Road uses global Position
-            ::Position to = road->getToPosition();
-
-            Position next;
-            bool foundNext = false;
-
-            // Check if current position matches one end of the road
-            if (from.row == current.row && from.col == current.col) {
-                next.row = to.row;
-                next.col = to.col;
-                foundNext = true;
-            } else if (to.row == current.row && to.col == current.col) {
-                next.row = from.row;
-                next.col = from.col;
-                foundNext = true;
-            }
-
-            if (foundNext) {
-                QString nextKey = QString("%1,%2").arg(next.row).arg(next.col);
-                if (!visited.contains(nextKey)) {
-                    visited.insert(nextKey);
-                    toVisit.append(next);
-                    connectedTerritories.append(next);
-                }
-            }
-        }
-    }
-
-    return connectedTerritories;
-}
-
-void MapWidget::updateRoads()
-{
-    if (m_players.isEmpty()) {
+    if (!m_graph) {
         return;
     }
 
-    // For each player, check all their cities and create roads to adjacent cities
-    for (Player *player : m_players) {
-        QList<City*> cities = player->getCities();
+    // Clear any existing graph data
+    m_graph->clear();
 
-        // Check each pair of cities to see if they're adjacent
-        for (int i = 0; i < cities.size(); ++i) {
-            City *city1 = cities[i];
-            ::Position pos1 = city1->getPosition();  // City uses global Position
-            QString territory1 = city1->getTerritoryName();
+    // Create a territory for each grid cell
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
+            // Use actual territory name from m_territories array
+            QString territoryName = m_territories[row][col].name;
 
-            for (int j = i + 1; j < cities.size(); ++j) {
-                City *city2 = cities[j];
-                ::Position pos2 = city2->getPosition();  // City uses global Position
-                QString territory2 = city2->getTerritoryName();
+            // Create territory for legacy grid system
+            Territory territory;
+            territory.id = row * m_cols + col + 1;  // Generate an ID
+            territory.name = territoryName;
 
-                // Check if territories are different (roads connect different territories)
-                if (territory1 == territory2) {
-                    continue;
-                }
+            // Calculate centroid (center of the grid cell in pixel coordinates)
+            qreal centerX = (col + 0.5) * m_tileWidth;
+            qreal centerY = (row + 0.5) * m_tileHeight;
+            territory.centroid = QPointF(centerX, centerY);
 
-                // Check if positions are adjacent (horizontally or vertically, not diagonally)
-                bool isAdjacent = false;
-                if ((qAbs(pos1.row - pos2.row) == 1 && pos1.col == pos2.col) ||  // Vertical
-                    (qAbs(pos1.col - pos2.col) == 1 && pos1.row == pos2.row)) {  // Horizontal
-                    isAdjacent = true;
-                }
+            // Set territory type based on grid tile type
+            if (row < m_tiles.size() && col < m_tiles[row].size()) {
+                territory.type = (m_tiles[row][col] == TileType::Sea)
+                    ? TerritoryType::Sea
+                    : TerritoryType::Land;
+            } else {
+                territory.type = TerritoryType::Land;
+            }
 
-                if (!isAdjacent) {
-                    continue;
-                }
+            // Set value based on grid territory info
+            territory.value = m_territories[row][col].value;
 
-                // Check if both territories are owned by this player
-                if (!player->ownsTerritory(territory1) || !player->ownsTerritory(territory2)) {
-                    continue;
-                }
+            // Add territory to graph
+            m_graph->addTerritory(territory);
+        }
+    }
 
-                // Check if either position is a sea territory - roads can't be built in sea
-                if (isSeaTerritory(pos1.row, pos1.col) || isSeaTerritory(pos2.row, pos2.col)) {
-                    continue;
-                }
+    // Now add edges between adjacent cells (4-directional: up, down, left, right)
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
+            QString currentTerritory = m_territories[row][col].name;
 
-                // Check if road already exists between these two positions
-                bool roadExists = false;
-                for (Road *road : player->getRoads()) {
-                    ::Position from = road->getFromPosition();  // Road uses global Position
-                    ::Position to = road->getToPosition();
+            // Check right neighbor
+            if (col + 1 < m_cols) {
+                QString rightNeighbor = m_territories[row][col + 1].name;
+                m_graph->addEdge(currentTerritory, rightNeighbor);
+            }
 
-                    // Check both directions
-                    if ((from.row == pos1.row && from.col == pos1.col &&
-                         to.row == pos2.row && to.col == pos2.col) ||
-                        (from.row == pos2.row && from.col == pos2.col &&
-                         to.row == pos1.row && to.col == pos1.col)) {
-                        roadExists = true;
-                        break;
-                    }
-                }
+            // Check down neighbor
+            if (row + 1 < m_rows) {
+                QString downNeighbor = m_territories[row + 1][col].name;
+                m_graph->addEdge(currentTerritory, downNeighbor);
+            }
+        }
+    }
+}
 
-                if (!roadExists) {
-                    // Create a new road
-                    Road *road = new Road(player->getId(), pos1, territory1, player);
-                    road->setToPosition(pos2);
-                    player->addRoad(road);
-                }
+QString MapWidget::positionToTerritoryName(const Position &pos) const
+{
+    // Convert grid Position to territory name
+    if (pos.row >= 0 && pos.row < m_rows && pos.col >= 0 && pos.col < m_cols) {
+        return QString("T_%1_%2").arg(pos.row).arg(pos.col);
+    }
+    return QString();  // Invalid position
+}
+
+Position MapWidget::territoryNameToPosition(const QString &territoryName) const
+{
+    // Search through all territories to find matching name
+    for (int row = 0; row < m_rows; ++row) {
+        for (int col = 0; col < m_cols; ++col) {
+            if (m_territories[row][col].name == territoryName) {
+                return Position{row, col};
             }
         }
     }
 
-    update();  // Redraw map to show roads
+    // Fallback: Parse territory name format "T_row_col" (for backward compatibility)
+    if (territoryName.startsWith("T_")) {
+        QStringList parts = territoryName.mid(2).split("_");
+        if (parts.size() == 2) {
+            bool ok1, ok2;
+            int row = parts[0].toInt(&ok1);
+            int col = parts[1].toInt(&ok2);
+            if (ok1 && ok2 && row >= 0 && row < m_rows && col >= 0 && col < m_cols) {
+                return Position{row, col};
+            }
+        }
+    }
+
+    qDebug() << "WARNING: Could not find position for territory:" << territoryName;
+    return Position{-1, -1};  // Invalid territory name
 }

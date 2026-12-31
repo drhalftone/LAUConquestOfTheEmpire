@@ -6,9 +6,11 @@
 #include <QMap>
 #include <QMenuBar>
 #include "common.h"
+#include "mapgraph.h"
 
 // Forward declarations
 class Player;
+class PlayerInfoWidget;
 
 class MapWidget : public QWidget
 {
@@ -17,8 +19,9 @@ class MapWidget : public QWidget
 public:
     explicit MapWidget(QWidget *parent = nullptr);
 
-    static constexpr int COLUMNS = 12;
-    static constexpr int ROWS = 8;
+    // Default map size (can be changed via setMapSize)
+    static constexpr int DEFAULT_COLUMNS = 7;
+    static constexpr int DEFAULT_ROWS = 5;
 
     enum class TileType {
         Land,
@@ -46,24 +49,6 @@ public:
 
     QMap<QChar, int> calculateScores() const;
 
-    // Get territory name at position
-    QString getTerritoryNameAt(int row, int col) const;
-
-    // Get territory owner at position ('\0' if unowned)
-    QChar getTerritoryOwnerAt(int row, int col) const;
-
-    // Get territory tax value at position
-    int getTerritoryValueAt(int row, int col) const;
-
-    // Check if a tile is sea
-    bool isSeaTerritory(int row, int col) const;
-
-    // Get adjacent sea territories for a given position
-    QList<Position> getAdjacentSeaTerritories(const Position &pos) const;
-
-    // Check if there are enemy pieces at position
-    bool hasEnemyPiecesAt(int row, int col, QChar currentPlayer) const;
-
     // Get player color
     QColor getPlayerColor(QChar player) const;
 
@@ -75,32 +60,64 @@ public:
     QVector<HomeProvinceInfo> getRandomHomeProvinces();
 
     // Set player list for querying pieces and ownership
-    void setPlayers(const QList<Player*> &players) { m_players = players; }
+    void setPlayers(const QList<Player*> &players);
 
     // Set current player turn index
     void setCurrentPlayerIndex(int index) { m_currentPlayerIndex = index; }
     int getCurrentPlayerIndex() const { return m_currentPlayerIndex; }
 
-    // Set territory data (for loading saved games)
-    void setTerritoryAt(int row, int col, const QString &name, int value, bool isLand);
-    void clearMap();  // Clear existing map before loading
+    // Set PlayerInfoWidget reference for handling territory clicks
+    void setPlayerInfoWidget(PlayerInfoWidget *widget) { m_playerInfoWidget = widget; }
 
-    // Remove city and fortification at specific position
-    void removeCityAt(int row, int col);
-    void removeFortificationAt(int row, int col);
+    // Clear existing map before loading
+    void clearMap();
 
     // Update scores display
     void updateScores(const QMap<QChar, int> &scores);
 
-    // Check and create roads between adjacent cities owned by the same player
-    void updateRoads();
-
-    // Get all territories reachable via roads from a starting position for a player
-    QList<Position> getTerritoriesConnectedByRoad(const Position &startPos, QChar playerId);
 
     // Check if we're at the start of a turn (no moves made yet)
     bool isAtStartOfTurn() const { return m_isAtStartOfTurn; }
     void setAtStartOfTurn(bool atStart) { m_isAtStartOfTurn = atStart; }
+
+    // Inflation tracking (1 = no inflation, 2 = single, 3 = double)
+    int getInflationMultiplier() const { return m_inflationMultiplier; }
+    void setInflationMultiplier(int multiplier) { m_inflationMultiplier = qBound(1, multiplier, 3); }
+
+    // === Graph-based Map System (Phase 2) ===
+    // Converters between grid Position and graph territory names
+    QString positionToTerritoryName(const Position &pos) const;
+    Position territoryNameToPosition(const QString &territoryName) const;
+
+    // Access to graph (for future migration)
+    MapGraph* getGraph() { return m_graph; }
+    const MapGraph* getGraph() const { return m_graph; }
+
+    // Debug visualization
+    void setGraphDebugMode(bool enabled) { m_graphDebugMode = enabled; update(); }
+    bool isGraphDebugMode() const { return m_graphDebugMode; }
+
+    // Build graph from grid (for loading saved games)
+    void buildGraphFromGrid();
+
+    // Highlight a territory by name (for UI feedback)
+    void setHighlightedTerritory(const QString &territoryName);
+    void clearHighlightedTerritory();
+
+    // === Grid-based functions (for MapWidget compatibility) ===
+    // Note: These are being phased out in favor of graph-based access via territory names
+    int rows() const { return m_rows; }
+    int cols() const { return m_cols; }
+    void setMapSize(int rows, int cols);
+    QString getTerritoryNameAt(int row, int col) const;
+    QChar getTerritoryOwnerAt(int row, int col) const;
+    int getTerritoryValueAt(int row, int col) const;
+    bool isSeaTerritory(int row, int col) const;
+    QList<Position> getAdjacentSeaTerritories(const Position &pos) const;
+    bool hasEnemyPiecesAt(int row, int col, QChar currentPlayer) const;
+    void setTerritoryAt(int row, int col, const QString &name, int value, bool isLand);
+    void removeCityAt(int row, int col);
+    void removeFortificationAt(int row, int col);
 
 public slots:
     void saveGame();
@@ -138,12 +155,17 @@ private:
     QVector<Piece*> getPiecesAtPosition(const Position &pos, QChar player);
     void createMenuBar();
 
+    // Dynamic map dimensions
+    int m_rows;
+    int m_cols;
+
     QMenuBar *m_menuBar;
     QVector<QVector<TileType>> m_tiles;
     QMap<QChar, QVector<Piece>> m_playerPieces;  // Maps 'A'-'F' to their 6 pieces (1 caesar + 5 generals) - DEPRECATED, use m_players
     QVector<QVector<TerritoryInfo>> m_territories;  // Territory info for each tile
     QVector<QVector<QChar>> m_ownership;  // Which player owns each square ('\0' if none) - DEPRECATED, query m_players
     QList<Player*> m_players;  // Reference to player objects for querying pieces and ownership
+    PlayerInfoWidget *m_playerInfoWidget;  // Reference to PlayerInfoWidget for handling territory clicks
     int m_tileWidth;
     int m_tileHeight;
     int m_currentPlayerIndex;  // Index of current player in m_players list
@@ -174,6 +196,13 @@ private:
         int galley = 0;
     };
     QMap<QChar, QVector<QVector<TroopCounts>>> m_playerTroops;  // Maps player to 2D grid of troop counts
+
+    // Graph-based map system
+    MapGraph *m_graph;  // Graph representation of the map (coexists with grid during migration)
+    bool m_graphDebugMode;  // Show graph visualization overlay
+
+    // Territory highlighting (for UI feedback like city destruction selection)
+    QString m_highlightedTerritory;  // Territory to highlight with a special border
 };
 
 #endif // MAPWIDGET_H

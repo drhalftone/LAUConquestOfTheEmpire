@@ -23,6 +23,11 @@ LAURollingDieWidget::LAURollingDieWidget(int numDice, QWidget *parent)
     resize(numDice * dieSize + (numDice + 1) * spacing, dieSize + 2 * spacing);
     rollTimer = new QTimer(this);
     connect(rollTimer, &QTimer::timeout, this, &LAURollingDieWidget::onRollTimer);
+
+    // Setup click sound for die rolling
+    m_clickSound = new QSoundEffect(this);
+    m_clickSound->setSource(QUrl("qrc:/images/click.wav"));
+    m_clickSound->setVolume(0.5f);
 }
 
 LAURollingDieWidget::~LAURollingDieWidget() {}
@@ -31,8 +36,8 @@ int LAURollingDieWidget::getValue(int index) const {
     return (index >= 0 && index < diceValues.size()) ? diceValues[index] : 0;
 }
 
-void LAURollingDieWidget::startRoll(QObject *sender) {
-    m_rollSender = sender;
+void LAURollingDieWidget::startRoll() {
+    m_rollSender = sender();  // Capture the object that emitted the signal
     if (!isVisible()) show();
     raise(); activateWindow();
     if (!isRolling) startRolling();
@@ -91,7 +96,10 @@ void LAURollingDieWidget::mousePressEvent(QMouseEvent *event) {
 }
 
 void LAURollingDieWidget::startRolling() {
-    isRolling = true; rollCount = 0; rollTimer->start(20);
+    isRolling = true;
+    rollCount = 0;
+    rollTimer->setInterval(20);  // Reset interval before starting
+    rollTimer->start();
 }
 
 void LAURollingDieWidget::onRollTimer() {
@@ -99,11 +107,25 @@ void LAURollingDieWidget::onRollTimer() {
         diceValues[i] = QRandomGenerator::global()->bounded(1, 7);
         diceOrientations[i] = QRandomGenerator::global()->bounded(0, 4);
     }
-    QApplication::beep(); update(); rollCount++;
-    if (rollCount > 10) rollTimer->setInterval(20 + (rollCount - 10) * 15);
+
+    // Play click sound only if not already playing to avoid audio glitches
+    if (!m_clickSound->isPlaying()) {
+        m_clickSound->play();
+    }
+
+    update();
+    rollCount++;
+
     if (rollCount >= maxRolls) {
-        rollTimer->stop(); isRolling = false;
+        rollTimer->stop();
+        isRolling = false;
         emit rollComplete(diceValues[0], m_rollSender);
         m_rollSender = nullptr;
+    } else if (rollCount > 10) {
+        // Stop timer and restart with new interval to avoid timer restart glitch
+        int newInterval = 20 + (rollCount - 10) * 15;
+        rollTimer->stop();
+        rollTimer->setInterval(newInterval);
+        rollTimer->start();
     }
 }
