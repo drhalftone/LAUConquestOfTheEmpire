@@ -73,7 +73,7 @@ protected:
     QString m_onGalleySerialNumber;    // Serial number of galley this piece is on (empty if not on galley)
 
 private:
-    static int s_instanceCounter;  // Shared counter across all pieces (3-digit max: 000-999)
+    static thread_local int s_instanceCounter;  // Shared counter across all pieces (3-digit max: 000-999)
 };
 
 // Caesar piece - leader

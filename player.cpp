@@ -1,8 +1,10 @@
 #include "player.h"
+#ifndef HEADLESS_ENGINE  // the headless board generator has no map widget
 #ifdef USE_OPENGL_MAP
 #include "gamemapwidget.h"
 #else
 #include "mapwidget.h"
+#endif
 #endif
 #include <QDebug>
 
@@ -666,6 +668,7 @@ void Player::endTurn()
     emit turnEnded();
 }
 
+#ifndef HEADLESS_ENGINE
 int Player::collectTaxes(MapWidget *mapWidget)
 {
     if (!mapWidget) {
@@ -716,3 +719,4 @@ int Player::calculateIncome(MapWidget *mapWidget) const
 
     return totalIncome;
 }
+#endif // HEADLESS_ENGINE

@@ -536,7 +536,7 @@ ScoredMove AIDecisionMaker::scoreMove(GamePiece *leader,
 
         // === WIN PROBABILITY CHECK ===
         // For attacks on defended territories, calculate actual win probability
-        // using Monte Carlo simulation. Reject attacks with <50% win chance.
+        // using Monte Carlo simulation. Reject attacks below MIN_ATTACK_WIN_PROBABILITY.
         if (!weOwnIt && currentEnemyTroops > 0 && move.troopsCanBring > 0) {
             // Count our troops by type from the leader's legion
             int ourInfantry = 0, ourCavalry = 0, ourCatapults = 0;
@@ -570,7 +570,7 @@ ScoredMove AIDecisionMaker::scoreMove(GamePiece *leader,
                 destination, player, allPlayers);
 
             // Apply penalty or rejection based on win probability
-            if (winProb < 0.50) {
+            if (winProb < MIN_ATTACK_WIN_PROBABILITY) {
                 // Win probability too low - heavy penalty to discourage this attack
                 // Use a very large penalty to effectively invalidate the move
                 int winProbPenalty = -500;
@@ -578,7 +578,8 @@ ScoredMove AIDecisionMaker::scoreMove(GamePiece *leader,
                 move.reason += QString(" | LOW WIN PROB (%1%): %2")
                     .arg(static_cast<int>(winProb * 100)).arg(winProbPenalty);
                 qDebug() << "Discouraging attack on" << destination
-                         << "- win probability" << QString::number(winProb * 100, 'f', 1) << "% < 50%";
+                         << "- win probability" << QString::number(winProb * 100, 'f', 1) << "% <"
+                         << MIN_ATTACK_WIN_PROBABILITY * 100 << "%";
             } else if (winProb >= 0.70) {
                 // High win probability - bonus
                 int winProbBonus = 50;
@@ -586,7 +587,7 @@ ScoredMove AIDecisionMaker::scoreMove(GamePiece *leader,
                 move.reason += QString(" | GOOD ODDS (%1%): +%2")
                     .arg(static_cast<int>(winProb * 100)).arg(winProbBonus);
             } else {
-                // 50-70% - acceptable but no bonus
+                // Acceptable odds up to 70% - no bonus
                 move.reason += QString(" | Win prob: %1%").arg(static_cast<int>(winProb * 100));
             }
         }
@@ -947,6 +948,26 @@ AIPurchaseDecision AIDecisionMaker::decidePurchases(
     int currentInfantry = player->getInfantry().size();
     int currentCavalry = player->getCavalry().size();
     int currentTroops = currentInfantry + currentCavalry + player->getCatapults().size();
+
+    // Pieces still in the box: every player draws from the same limited supply.
+    int boxInfantry = MAX_INFANTRY_SUPPLY;
+    int boxCavalry = MAX_CAVALRY_SUPPLY;
+    int boxCatapults = MAX_CATAPULT_SUPPLY;
+    for (Player *p : allPlayers) {
+        boxInfantry -= p->getInfantry().size();
+        boxCavalry -= p->getCavalry().size();
+        boxCatapults -= p->getCatapults().size();
+    }
+
+    // Buys one piece if the box has one and we can pay for it.
+    auto buyOne = [&](int &count, int &box, int price) {
+        if (box <= 0 || remaining < price) return false;
+        ++count;
+        --box;
+        remaining -= price;
+        decision.totalCost += price;
+        return true;
+    };
 
     QString homeProvince = player->getHomeProvinceName();
     QStringList ownedTerritories = player->getOwnedTerritories();
@@ -1638,55 +1659,23 @@ AIPurchaseDecision AIDecisionMaker::decidePurchases(
         int catapultsToBuy = 0;
         int infantryToBuy = 0;
 
-        // === CATAPULTS: Buy if enemy has fortified cities nearby ===
-        // Catapults are essential for sieging fortified cities
-        // Without catapults, you cannot damage fortification walls
-        if (enemyFortifiedCitiesNearby > 0 && currentCatapults < 2) {
-            // Buy 1-2 catapults based on how many fortified cities are nearby
-            int catapultsWanted = qMin(2 - currentCatapults, enemyFortifiedCitiesNearby);
-            for (int i = 0; i < catapultsWanted && remaining >= catapultPrice; i++) {
-                catapultsToBuy++;
-                remaining -= catapultPrice;
-                decision.totalCost += catapultPrice;
-                if (troopsNeeded > 0) troopsNeeded--;
+        // Experienced players buy catapults almost exclusively: each one adds +1 to every
+        // roll its side makes, which is the only way to outgun a fortified city (+1 to the
+        // defender) and the defender's own catapults. So meet the troop need with catapults
+        // first, then cavalry (harder to hit, moves 2), and infantry only when the box has
+        // run out of both.
+        while (troopsNeeded > 0) {
+            if (!buyOne(catapultsToBuy, boxCatapults, catapultPrice)
+                && !buyOne(cavalryToBuy, boxCavalry, cavalryPrice)
+                && !buyOne(infantryToBuy, boxInfantry, infantryPrice)) {
+                break;
             }
+            --troopsNeeded;
         }
 
-        // === CAVALRY: Buy for mobility ===
-        // Cavalry can move 2 spaces - good for:
-        // 1. Rapid response to threats (threatened territories)
-        // 2. Expansion when road network is incomplete
-        // 3. Chasing down enemy generals
-        // Target: 2-4 cavalry depending on situation
-        int targetCavalry = 2;  // Base target
-        if (threatenedCount > 0) {
-            targetCavalry = 4;  // Need more mobility when under threat
-        } else if (ownedTerritories.size() > 5 && alreadyConnected.size() < ownedTerritories.size() / 2) {
-            targetCavalry = 3;  // Larger empire without good roads = need cavalry
-        }
-
-        int cavalryWanted = targetCavalry - currentCavalry;
-        if (cavalryWanted > 0 && remaining >= cavalryPrice) {
-            // Don't buy more cavalry than we have troops needed
-            int maxCavalry = (troopsNeeded > 0) ? qMin(cavalryWanted, troopsNeeded) : cavalryWanted;
-            // Cap at 2 per turn to maintain infantry/cavalry balance
-            maxCavalry = qMin(maxCavalry, 2);
-
-            for (int i = 0; i < maxCavalry && remaining >= cavalryPrice; i++) {
-                cavalryToBuy++;
-                remaining -= cavalryPrice;
-                decision.totalCost += cavalryPrice;
-                if (troopsNeeded > 0) troopsNeeded--;
-            }
-        }
-
-        // === INFANTRY: Fill remaining troop needs ===
-        // Infantry is the backbone - cheap and effective
-        while (troopsNeeded > 0 && remaining >= infantryPrice) {
-            infantryToBuy++;
-            remaining -= infantryPrice;
-            decision.totalCost += infantryPrice;
-            troopsNeeded--;
+        // With a siege ahead, get at least two catapults even if the troop need is met.
+        while (enemyFortifiedCitiesNearby > 0 && currentCatapults + catapultsToBuy < 2
+               && buyOne(catapultsToBuy, boxCatapults, catapultPrice)) {
         }
 
         decision.infantry += infantryToBuy;
@@ -1816,18 +1805,23 @@ AIPurchaseDecision AIDecisionMaker::decidePurchases(
         }
     }
 
-    // === PRIORITY 7: Spend remaining on infantry ===
-    // Don't hoard money
-    int extraInfantry = 0;
-    while (remaining >= infantryPrice) {
-        decision.infantry++;
-        extraInfantry++;
-        remaining -= infantryPrice;
-        decision.totalCost += infantryPrice;
-    }
+    // === PRIORITY 7: Spend what is left on troops, catapults first ===
+    // Money in the treasury wins nothing, and every piece we take from the box is one an
+    // enemy cannot buy. Keep enough back to ransom two captured generals next turn.
+    const int ransomReserve = 2 * RANSOM_OFFER_PER_INFLATION * inflationMultiplier;
+    int extraCatapults = 0, extraCavalry = 0, extraInfantry = 0;
+    remaining -= ransomReserve;  // set the reserve aside; buyOne stops when money runs out
+    while (buyOne(extraCatapults, boxCatapults, catapultPrice)) {}
+    while (buyOne(extraCavalry, boxCavalry, cavalryPrice)) {}
+    while (buyOne(extraInfantry, boxInfantry, infantryPrice)) {}
+    remaining += ransomReserve;
+    decision.catapults += extraCatapults;
+    decision.cavalry += extraCavalry;
+    decision.infantry += extraInfantry;
 
-    if (extraInfantry > 0) {
-        decision.reason += QString(" | Extra inf: %1").arg(extraInfantry);
+    if (extraCatapults + extraCavalry + extraInfantry > 0) {
+        decision.reason += QString(" | Extra troops: %1 cat, %2 cav, %3 inf")
+            .arg(extraCatapults).arg(extraCavalry).arg(extraInfantry);
     }
 
     return decision;
@@ -2053,7 +2047,7 @@ QList<AIDecisionMaker::TargetTerritory> AIDecisionMaker::identifyTargets(
 
                 // === WIN PROBABILITY CHECK FOR MULTI-GENERAL ATTACKS ===
                 // Before adding as attack target, verify that our combined force
-                // projection can achieve ≥50% win probability.
+                // projection reaches MIN_ATTACK_WIN_PROBABILITY.
                 // This allows multiple generals to be assigned to the same target.
                 int ourMaxForce = ourForce1Turn.value(territory, 0);
 
@@ -2087,13 +2081,16 @@ QList<AIDecisionMaker::TargetTerritory> AIDecisionMaker::identifyTargets(
                     attackerInfantry, attackerCavalry, attackerCatapults,
                     territory, player, allPlayers);
 
-                // Only add as attack target if we have ≥50% win probability
-                if (winProb < 0.50) {
+                m_attackStats.considered[qBound(0, static_cast<int>(winProb * 10), 9)]++;
+
+                // Only add as attack target if the odds reach MIN_ATTACK_WIN_PROBABILITY
+                if (winProb < MIN_ATTACK_WIN_PROBABILITY) {
                     qDebug() << "Skipping attack target" << territory
                              << "- combined win probability" << QString::number(winProb * 100, 'f', 1)
-                             << "% < 50% (our force:" << ourMaxForce << "vs enemy:" << target.enemyTroops << ")";
+                             << "% below threshold (our force:" << ourMaxForce << "vs enemy:" << target.enemyTroops << ")";
                     // Don't add this as a target - not worth attacking
                 } else {
+                    m_attackStats.accepted++;
                     target.type = "Attack";
                     target.score = 150 + (value * 15);  // Base 150 + 15 per value point
 
@@ -2380,6 +2377,37 @@ MovementPlan AIDecisionMaker::planMovement(Player *player, const QList<Player*> 
 
     if (availableGenerals.isEmpty()) {
         plan.summary = "No generals available";
+        return plan;
+    }
+
+    // Step 3b: ATTACK STAGE - combine generals on enemy-held territories first.
+    // The per-troop planning below spreads troops thinly across many destinations, and
+    // defending our own borders outscores attacking, so on its own it never gathers an army.
+    // Here generals next to a target pool full legions before anything else is planned;
+    // the rest of the plan then works with whatever generals and troops are left.
+    QList<GeneralAssignment> attackAssignments;
+    {
+        QList<GamePiece*> troopPieces;
+        for (const TroopInfo &t : availableTroops) troopPieces.append(t.piece);
+        QSet<GeneralPiece*> usedGenerals;
+        QSet<GamePiece*> usedTroops;
+        attackAssignments = planCombinedAttacks(player, allPlayers, graph, availableGenerals, troopPieces,
+                                                &usedGenerals, &usedTroops);
+        availableGenerals.erase(std::remove_if(availableGenerals.begin(), availableGenerals.end(),
+                                               [&](GeneralPiece *g) { return usedGenerals.contains(g); }),
+                                availableGenerals.end());
+        availableTroops.erase(std::remove_if(availableTroops.begin(), availableTroops.end(),
+                                             [&](const TroopInfo &t) { return usedTroops.contains(t.piece); }),
+                              availableTroops.end());
+        for (const GeneralAssignment &a : attackAssignments) {
+            plan.totalTroopsDeployed += a.troopsToTake;
+            plan.generalsUsed++;
+        }
+    }
+    if (availableGenerals.isEmpty()) {
+        plan.assignments = attackAssignments;
+        plan.summary = QString("Plan: %1 generals attacking, no generals left for other missions")
+            .arg(attackAssignments.size());
         return plan;
     }
 
@@ -3771,6 +3799,9 @@ MovementPlan AIDecisionMaker::planMovement(Player *player, const QList<Player*> 
         qDebug() << "  General #" << gen->getNumber() << "staying at" << genTerritory << "(waiting for troops)";
     }
 
+    // Attacks carry the highest priorities, so they execute first.
+    plan.assignments.append(attackAssignments);
+
     // Sort by priority for execution
     std::sort(plan.assignments.begin(), plan.assignments.end(),
               [](const GeneralAssignment &a, const GeneralAssignment &b) {
@@ -3792,6 +3823,10 @@ ScoredMove AIDecisionMaker::getNextMoveFromPlan(const MovementPlan &plan, Player
     if (!player || !graph || plan.isEmpty()) {
         return move;  // Invalid
     }
+
+    // Territories some enemy leader can reach with troops next turn; filled on first need.
+    QSet<QString> threatenedTerritories;
+    bool threatsComputed = false;
 
     // Find the first assignment where the general hasn't reached their target yet
     // and still has moves remaining
@@ -3830,6 +3865,21 @@ ScoredMove AIDecisionMaker::getNextMoveFromPlan(const MovementPlan &plan, Player
             continue;
         }
 
+        // An army on the march moves at the pace of its slowest troop: infantry and catapults
+        // have 1 move a turn, generals 2. A general takes another step only if every troop
+        // of its army that is with it can still move; otherwise it would walk on alone (a
+        // free capture) and leave the army behind.
+        if (assignment.missionType == "Attack") {
+            int withGeneral = 0, canMove = 0;
+            for (int id : assignment.troopIds) {
+                GamePiece *t = player->getPieceByUniqueId(id);
+                if (!t || t->getTerritoryName() != currentTerritory) continue;
+                ++withGeneral;
+                if (t->getMovesRemaining() > 0) ++canMove;
+            }
+            if (withGeneral == 0 || canMove < withGeneral) continue;
+        }
+
         // Check if target is adjacent (reachable in one move)
         QList<QString> neighbors = graph->getNeighbors(currentTerritory);
         bool targetIsAdjacent = false;
@@ -3845,7 +3895,7 @@ ScoredMove AIDecisionMaker::getNextMoveFromPlan(const MovementPlan &plan, Player
         // OPPORTUNISTIC EXPANSION: Even if target is adjacent, check for better unclaimed territories
         // A general should always capture unclaimed land if it's right there!
         int legionSize = assignment.troopsToTake;
-        if (legionSize >= 1) {
+        if (legionSize >= 1 && assignment.missionType != "Attack") {  // armies keep their target
             QString bestOpportunity;
             int bestValue = 0;
 
@@ -3997,19 +4047,49 @@ ScoredMove AIDecisionMaker::getNextMoveFromPlan(const MovementPlan &plan, Player
             }
         }
 
-        // Check if nextStep already has one of our generals - if so, skip this assignment
-        // This prevents multiple generals from converging on the same territory
-        bool generalAlreadyAtNextStep = false;
-        for (GeneralPiece *otherGen : player->getGenerals()) {
-            if (otherGen == general) continue;
-            if (otherGen->getTerritoryName() == nextStep) {
-                generalAlreadyAtNextStep = true;
-                qDebug() << "Skipping move to" << nextStep << "- another general already there";
-                break;
+        // Keep two generals from piling onto the same final target of an offensive mission.
+        // Only the final step counts: passing through a territory held by one of our generals
+        // is fine, and so is gathering with them (returning home, picking up troops, defending).
+        // Checking every step used to block most multi-hop routes, because generals spread out
+        // one per territory and the first step of nearly every route landed on one of them.
+        const bool gatheringMission = isTroopPickupMission || assignment.missionType == "Defend"
+                                      || assignment.missionType == "Attack";  // attackers converge on purpose
+        if (nextStep == targetTerritory && !gatheringMission) {
+            bool generalAlreadyAtTarget = false;
+            for (GeneralPiece *otherGen : player->getGenerals()) {
+                if (otherGen == general) continue;
+                if (otherGen->getTerritoryName() == nextStep) {
+                    generalAlreadyAtTarget = true;
+                    qDebug() << "Skipping move to" << nextStep << "- another general already holds this target";
+                    break;
+                }
+            }
+            if (generalAlreadyAtTarget) {
+                continue;  // Skip to next assignment in plan
             }
         }
-        if (generalAlreadyAtNextStep) {
-            continue;  // Skip to next assignment in plan
+
+        // A general that ends its move with none of our troops beside it is a free capture:
+        // an enemy that reaches it with a single troop wins the fight at once, and the AI has
+        // no way to buy generals back except ransom. So a general that would arrive alone
+        // does not step into territory an enemy leader can reach with troops next turn.
+        if (general->getType() == GamePiece::Type::General
+            && wouldArriveAlone(static_cast<GeneralPiece*>(general), assignment, nextStep, player)) {
+            if (!threatsComputed) {
+                ReachabilityCalculator calc;
+                for (Player *enemy : allPlayers) {
+                    if (enemy == player) continue;
+                    const QMap<QString, ReachInfo> reach = calc.getAllReachable(enemy, graph);
+                    for (auto it = reach.constBegin(); it != reach.constEnd(); ++it) {
+                        if (it.value().maxTroopStrength > 0) threatenedTerritories.insert(it.key());
+                    }
+                }
+                threatsComputed = true;
+            }
+            if (threatenedTerritories.contains(nextStep)) {
+                qDebug() << "Skipping move to" << nextStep << "- general would arrive alone where enemies can reach";
+                continue;
+            }
         }
 
         // This general needs to move - return this as the next move
@@ -4030,3 +4110,325 @@ ScoredMove AIDecisionMaker::getNextMoveFromPlan(const MovementPlan &plan, Player
     // No more moves in plan
     return move;
 }
+
+bool AIDecisionMaker::wouldArriveAlone(GeneralPiece *general, const GeneralAssignment &assignment,
+                                       const QString &destination, Player *player) const
+{
+    // Our troops already waiting at the destination keep the general company.
+    if (!player->getInfantryAtTerritory(destination).isEmpty()
+        || !player->getCavalryAtTerritory(destination).isEmpty()
+        || !player->getCatapultsAtTerritory(destination).isEmpty()) {
+        return false;
+    }
+
+    // Otherwise it needs troops here, with moves left, that it will lead: its legion, the
+    // troops the plan gave it, or (if the plan wants troops taken) any free troop here.
+    const QString here = general->getTerritoryName();
+    const QList<int> legion = general->getLegion();
+    QList<GamePiece*> troopsHere;
+    for (InfantryPiece *t : player->getInfantryAtTerritory(here)) troopsHere.append(t);
+    for (CavalryPiece *t : player->getCavalryAtTerritory(here)) troopsHere.append(t);
+    for (CatapultPiece *t : player->getCatapultsAtTerritory(here)) troopsHere.append(t);
+    for (GamePiece *t : troopsHere) {
+        if (t->getMovesRemaining() <= 0) continue;
+        if (legion.contains(t->getUniqueId()) || assignment.troopIds.contains(t->getUniqueId())
+            || assignment.troopsToTake > 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ============================================================================
+// Ransom of captured generals
+// ============================================================================
+
+QList<RansomOffer> AIDecisionMaker::decideRansomOffers(Player *player, const QList<Player*> &allPlayers,
+                                                        int inflationMultiplier) const
+{
+    QList<RansomOffer> offers;
+    if (!player || player->getCaesars().isEmpty()) return offers;
+
+    const int price = RANSOM_OFFER_PER_INFLATION * qMax(1, inflationMultiplier);
+    int budget = player->getWallet();
+    for (Player *holder : allPlayers) {
+        if (holder == player) continue;
+        for (GeneralPiece *general : holder->getCapturedGenerals()) {
+            if (general->getPlayer() != player->getId()) continue;  // someone else's general
+            if (budget < price) return offers;
+            offers.append(RansomOffer{general, holder, price});
+            budget -= price;
+        }
+    }
+    return offers;
+}
+
+bool AIDecisionMaker::acceptsRansom(Player *holder, Player *owner, int amount, int inflationMultiplier) const
+{
+    if (!holder || !owner) return false;
+    if (amount < RANSOM_ASK_PER_INFLATION * qMax(1, inflationMultiplier)) return false;
+    // Don't hand a general back to a bigger empire than our own.
+    return owner->getOwnedTerritoryCount() <= holder->getOwnedTerritoryCount();
+}
+
+void AIDecisionMaker::executeRansom(Player *owner, Player *holder, GeneralPiece *general, int amount)
+{
+    if (!owner || !holder || !general) return;
+    if (!holder->getCapturedGenerals().contains(general)) return;
+    if (!owner->spendMoney(amount)) return;
+
+    holder->addMoney(amount);
+    holder->removeCapturedGeneral(general);
+    general->clearCaptured();
+    general->clearLegion();
+    general->setTerritoryName(owner->getHomeProvinceName());
+    general->setParent(owner);  // the owning Player deletes its pieces
+    owner->addGeneral(general);
+}
+
+// ============================================================================
+// Attack stage: combine generals on enemy-held territories
+// ============================================================================
+
+QList<GeneralAssignment> AIDecisionMaker::planCombinedAttacks(Player *player, const QList<Player*> &allPlayers,
+                                                              MapGraph *graph,
+                                                              const QList<GeneralPiece*> &generals,
+                                                              const QList<GamePiece*> &troopsWithMoves,
+                                                              QSet<GeneralPiece*> *usedGenerals,
+                                                              QSet<GamePiece*> *usedTroops)
+{
+    QList<GeneralAssignment> result;
+    m_attackNotes.clear();
+    const int kLegionSize = 6;       // TroopSelectionDialog::MAX_LEGION_SIZE
+    const int kCaesarGuard = 4;      // troops that never leave Caesar's side
+    const double kEnoughOdds = 0.80; // stop adding generals once the army is this likely to win
+
+    // Our troops that can still move, by territory, catapults first, then cavalry, then infantry.
+    auto rank = [](const GamePiece *t) {
+        return t->getType() == GamePiece::Type::Catapult ? 0 : t->getType() == GamePiece::Type::Cavalry ? 1 : 2;
+    };
+    QMap<QString, QList<GamePiece*>> troopsAt;
+    for (GamePiece *t : troopsWithMoves) troopsAt[t->getTerritoryName()].append(t);
+    for (QList<GamePiece*> &list : troopsAt) {
+        std::stable_sort(list.begin(), list.end(),
+                         [&](const GamePiece *a, const GamePiece *b) { return rank(a) < rank(b); });
+    }
+
+    // Caesar keeps a guard: that many troops stay wherever he stands.
+    QMap<QString, int> guard;
+    for (CaesarPiece *caesar : player->getCaesars()) guard[caesar->getTerritoryName()] += kCaesarGuard;
+
+    // Candidate targets: land territories next to one of our generals that hold enemy pieces.
+    struct Candidate { QString name; int score; };
+    QList<Candidate> candidates;
+    QSet<QString> seen;
+    for (GeneralPiece *g : generals) {
+        for (const QString &n : graph->getNeighbors(g->getTerritoryName())) {
+            if (seen.contains(n) || graph->isSeaTerritory(n)) continue;
+            seen.insert(n);
+            if (!hasEnemyPresenceAt(n, player, allPlayers)) continue;
+            int score = graph->getValue(n) * 10;
+            if (findCityOwnerAt(n, allPlayers)) score += 30;
+            for (Player *other : allPlayers) {
+                if (other == player) continue;
+                // Killing a Caesar takes over that player's whole empire.
+                for (CaesarPiece *c : other->getCaesars()) if (c->getTerritoryName() == n) score += 300;
+            }
+            candidates.append({n, score});
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+        return a.score != b.score ? a.score > b.score : a.name < b.name;
+    });
+
+    for (const Candidate &target : candidates) {
+        // Each free general next to the target, with the legion it could bring from where it stands.
+        struct Force { GeneralPiece *general; QList<GamePiece*> troops; };
+        QList<Force> forces;
+        QMap<QString, int> takenFrom;  // troops already promised from each territory this round
+        for (GeneralPiece *g : generals) {
+            if (usedGenerals->contains(g) || g->getMovesRemaining() < 1.0) continue;
+            const QString from = g->getTerritoryName();
+            if (!graph->areAdjacent(from, target.name)) continue;
+            forces.append(Force{g, {}});
+        }
+        if (forces.isEmpty()) continue;
+
+        // Hand out troops: catapults first, a full legion per general, Caesar's guard stays put.
+        for (Force &f : forces) {
+            const QString from = f.general->getTerritoryName();
+            const QList<GamePiece*> &here = troopsAt[from];
+            int free = 0;
+            for (GamePiece *t : here) if (!usedTroops->contains(t)) ++free;
+            int canTake = qMax(0, free - guard.value(from, 0) - takenFrom.value(from, 0));
+            for (GamePiece *t : here) {
+                if (f.troops.size() >= kLegionSize || canTake <= 0) break;
+                if (usedTroops->contains(t)) continue;
+                bool promised = false;
+                for (const Force &other : forces) if (other.troops.contains(t)) { promised = true; break; }
+                if (promised) continue;
+                f.troops.append(t);
+                --canTake;
+            }
+            takenFrom[from] += f.troops.size();
+        }
+        forces.erase(std::remove_if(forces.begin(), forces.end(), [](const Force &f) { return f.troops.isEmpty(); }),
+                     forces.end());
+        if (forces.isEmpty()) continue;
+
+        // Strongest legions first (catapults count most), then add generals until the odds are good.
+        auto strength = [&](const Force &f) {
+            int s = 0;
+            for (GamePiece *t : f.troops) s += (rank(t) == 0 ? 3 : rank(t) == 1 ? 2 : 1);
+            return s;
+        };
+        std::stable_sort(forces.begin(), forces.end(),
+                         [&](const Force &a, const Force &b) { return strength(a) > strength(b); });
+
+        int inf = 0, cav = 0, cat = 0;
+        int committed = 0;
+        double odds = 0.0;
+        for (const Force &f : forces) {
+            for (GamePiece *t : f.troops) {
+                if (t->getType() == GamePiece::Type::Catapult) ++cat;
+                else if (t->getType() == GamePiece::Type::Cavalry) ++cav;
+                else ++inf;
+            }
+            ++committed;
+            odds = calculateAttackWinProbability(inf, cav, cat, target.name, player, allPlayers);
+            if (odds >= kEnoughOdds) break;
+        }
+
+        m_attackStats.considered[qBound(0, static_cast<int>(odds * 10), 9)]++;
+        if (odds < MIN_ATTACK_WIN_PROBABILITY) continue;
+        m_attackStats.accepted++;
+        m_attackStats.combinedAttacksPlanned++;
+        m_attackStats.generalsCommitted += committed;
+
+        for (int i = 0; i < committed; ++i) {
+            const Force &f = forces[i];
+            GeneralAssignment a;
+            a.general = f.general;
+            a.targetTerritory = target.name;
+            a.troopsToTake = f.troops.size();
+            for (GamePiece *t : f.troops) {
+                a.troopIds.append(t->getUniqueId());
+                usedTroops->insert(t);
+            }
+            a.priority = 1000 + target.score;
+            a.missionType = "Attack";
+            a.reason = QString("Combined attack on %1: %2 general(s), %3 inf %4 cav %5 cat, win %6%")
+                .arg(target.name).arg(committed).arg(inf).arg(cav).arg(cat).arg(static_cast<int>(odds * 100));
+            usedGenerals->insert(f.general);
+            result.append(a);
+        }
+    }
+
+    // === Phase 2: marching armies ===
+    // Strikes only reach territories next to a general, so armies parked at home never
+    // meet an enemy. The generals still free form an army where they stand and march on
+    // the enemy territory worth most per step of marching that the whole army can beat.
+    // The range covers the land map: late in the game the last enemy is often far away.
+    // The plan is rebuilt every turn, so the army re-picks its target as it advances.
+    const int kMarchRange = 15;
+    QMap<QString, QList<GeneralPiece*>> freeGeneralsAt;
+    for (GeneralPiece *g : generals) {
+        if (!usedGenerals->contains(g) && g->getMovesRemaining() >= 1.0) freeGeneralsAt[g->getTerritoryName()].append(g);
+    }
+
+    for (auto it = freeGeneralsAt.constBegin(); it != freeGeneralsAt.constEnd(); ++it) {
+        const QString from = it.key();
+
+        // Free troops here, best first, minus Caesar's guard; a full legion per general.
+        QList<GamePiece*> pool;
+        for (GamePiece *t : troopsAt.value(from)) if (!usedTroops->contains(t)) pool.append(t);
+        const int canTake = static_cast<int>(pool.size()) - guard.value(from, 0);
+        m_attackNotes << QString("march: %1 free generals at %2, %3 free troops, %4 may leave")
+                             .arg(it.value().size()).arg(from).arg(pool.size()).arg(canTake);
+        if (canTake <= 0) continue;
+
+        struct Force { GeneralPiece *general; QList<GamePiece*> troops; };
+        QList<Force> army;
+        int next = 0;
+        int inf = 0, cav = 0, cat = 0;
+        for (GeneralPiece *g : it.value()) {
+            Force f{g, {}};
+            while (f.troops.size() < kLegionSize && next < canTake) {
+                GamePiece *t = pool[next++];
+                f.troops.append(t);
+                if (t->getType() == GamePiece::Type::Catapult) ++cat;
+                else if (t->getType() == GamePiece::Type::Cavalry) ++cav;
+                else ++inf;
+            }
+            if (!f.troops.isEmpty()) army.append(f);
+        }
+        if (army.isEmpty()) continue;
+
+        // Land distances from here, up to the march range.
+        QMap<QString, int> dist;
+        QList<QString> queue{from};
+        dist[from] = 0;
+        while (!queue.isEmpty()) {
+            const QString cur = queue.takeFirst();
+            if (dist[cur] >= kMarchRange) continue;
+            for (const QString &n : graph->getNeighbors(cur)) {
+                if (graph->isSeaTerritory(n) || dist.contains(n)) continue;
+                dist[n] = dist[cur] + 1;
+                queue.append(n);
+            }
+        }
+
+        // Best target: enemy-owned or enemy-occupied land, worth most per step of marching.
+        QString bestTarget;
+        double bestValue = 0.0, bestOdds = 0.0;
+        for (auto d = dist.constBegin(); d != dist.constEnd(); ++d) {
+            const QString &t = d.key();
+            if (d.value() == 0) continue;
+            bool enemyOwned = false;
+            for (Player *other : allPlayers) {
+                if (other != player && other->ownsTerritory(t)) { enemyOwned = true; break; }
+            }
+            if (!enemyOwned && !hasEnemyPresenceAt(t, player, allPlayers)) continue;
+
+            int score = graph->getValue(t) * 10;
+            if (findCityOwnerAt(t, allPlayers)) score += 30;
+            for (Player *other : allPlayers) {
+                if (other == player) continue;
+                for (CaesarPiece *c : other->getCaesars()) if (c->getTerritoryName() == t) score += 300;
+            }
+            const double value = static_cast<double>(score) / d.value();
+            if (value <= bestValue) continue;
+            const double odds = calculateAttackWinProbability(inf, cav, cat, t, player, allPlayers);
+            if (odds < MIN_ATTACK_WIN_PROBABILITY) continue;
+            bestTarget = t;
+            bestValue = value;
+            bestOdds = odds;
+        }
+        m_attackNotes << QString("  army %1 gen / %2 inf %3 cav %4 cat, %5 targets in range, best: %6")
+                             .arg(army.size()).arg(inf).arg(cav).arg(cat).arg(dist.size() - 1)
+                             .arg(bestTarget.isEmpty() ? QString("none") : bestTarget);
+        if (bestTarget.isEmpty()) continue;
+
+        m_attackStats.marchesPlanned++;
+        m_attackStats.generalsMarching += army.size();
+        for (const Force &f : army) {
+            GeneralAssignment a;
+            a.general = f.general;
+            a.targetTerritory = bestTarget;
+            a.troopsToTake = f.troops.size();
+            for (GamePiece *t : f.troops) {
+                a.troopIds.append(t->getUniqueId());
+                usedTroops->insert(t);
+            }
+            a.priority = 900 + static_cast<int>(bestValue);
+            a.missionType = "Attack";
+            a.reason = QString("Army of %1 general(s) marching on %2 (%3 steps): %4 inf %5 cav %6 cat, win %7%")
+                .arg(army.size()).arg(bestTarget).arg(dist.value(bestTarget))
+                .arg(inf).arg(cav).arg(cat).arg(static_cast<int>(bestOdds * 100));
+            usedGenerals->insert(f.general);
+            result.append(a);
+        }
+    }
+    return result;
+}
+

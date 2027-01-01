@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="images/territories.csv">../images/territories.csv</file>
+        <file alias="images/beach_positions.csv">../images/beach_positions.csv</file>
+    </qresource>
+</RCC>

@@ -45,7 +45,7 @@ static void drawPieceWithIcon(QPainter &painter, int centerX, int centerY, int r
 // ========== GamePiece Base Class ==========
 
 // Initialize static counter
-int GamePiece::s_instanceCounter = 0;
+thread_local int GamePiece::s_instanceCounter = 0;
 
 GamePiece::GamePiece(QChar player, const QString &territoryName, QObject *parent)
     : QObject(parent)

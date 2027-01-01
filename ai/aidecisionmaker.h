@@ -91,6 +91,15 @@ struct AIPurchaseDecision {
 };
 
 /**
+ * @brief An offer to buy back one captured general from the player holding it.
+ */
+struct RansomOffer {
+    GeneralPiece *general = nullptr;
+    Player *holder = nullptr;
+    int amount = 0;
+};
+
+/**
  * @brief AI decision-making engine that uses risk assessment to choose moves
  *
  * This class analyzes the game state using ReachabilityCalculator and
@@ -189,6 +198,34 @@ public:
      */
     QString generatePurchaseReport(const AIPurchaseDecision &decision, int budget);
 
+    // ========================================================================
+    // Ransom of captured generals
+    // ========================================================================
+
+    /**
+     * @brief Offers this player wants to make to buy back its generals held by enemies.
+     *
+     * Offers RANSOM_OFFER_PER_INFLATION x inflation talents per general, for as many
+     * generals as the wallet covers. The holder decides with acceptsRansom().
+     */
+    QList<RansomOffer> decideRansomOffers(Player *player, const QList<Player*> &allPlayers,
+                                          int inflationMultiplier) const;
+
+    /**
+     * @brief Whether an AI holder takes a ransom offer.
+     *
+     * Accepts at least RANSOM_ASK_PER_INFLATION x inflation talents, unless the owner already
+     * holds more territories than the holder (no point arming the leader).
+     */
+    bool acceptsRansom(Player *holder, Player *owner, int amount, int inflationMultiplier) const;
+
+    /**
+     * @brief Pays the ransom and returns the general to the owner's home province.
+     *
+     * Mirrors PlayerInfoWidget's "Request Ransom for Return" action, without the dialogs.
+     */
+    static void executeRansom(Player *owner, Player *holder, GeneralPiece *general, int amount);
+
     // === Scoring Weight Configuration ===
     // These can be adjusted to tune AI behavior
 
@@ -196,6 +233,22 @@ public:
     void setSafetyBonus(int bonus) { m_safetyBonus = bonus; }
     void setDefenseBonus(int bonus) { m_defenseBonus = bonus; }
     void setForceAdvantageWeight(int weight) { m_forceAdvantageWeight = weight; }
+
+    // Counts of defended territories the planner weighed as attack targets, bucketed by
+    // estimated win chance in 10% steps (bucket 4 = 40-50%). For tuning and diagnostics.
+    struct AttackStats {
+        int considered[10] = {};
+        int accepted = 0;
+        int combinedAttacksPlanned = 0;    // adjacent targets given to the attack stage's armies
+        int generalsCommitted = 0;         // generals sent on those attacks
+        int marchesPlanned = 0;            // armies sent toward a target more than one step away
+        int generalsMarching = 0;
+    };
+    const AttackStats &attackStats() const { return m_attackStats; }
+    void resetAttackStats() { m_attackStats = AttackStats(); }
+
+    // Human-readable notes from the last planMovement's attack stage (for traces).
+    const QStringList &attackStageNotes() const { return m_attackNotes; }
 
 private:
     /**
@@ -222,6 +275,26 @@ private:
      * @brief Count enemy troops currently stationed at a territory (not including reinforcements)
      */
     int countEnemyTroopsAt(const QString &territory, Player *us, const QList<Player*> &allPlayers);
+
+    // Attack stage of planMovement, in two phases:
+    //  1. Strikes: for each enemy-held territory next to our generals, best first, stacks
+    //     generals with full legions from the neighbouring territories until the combined
+    //     force has good odds, and commits them if the odds reach MIN_ATTACK_WIN_PROBABILITY.
+    //  2. Marches: the generals still free form an army where they stand (full legions,
+    //     Caesar's guard stays) and head for the best enemy territory within a few steps
+    //     that the whole army can beat at MIN_ATTACK_WIN_PROBABILITY.
+    // Committed generals and troops are added to the used sets.
+    QList<GeneralAssignment> planCombinedAttacks(Player *player, const QList<Player*> &allPlayers,
+                                                 MapGraph *graph,
+                                                 const QList<GeneralPiece*> &generals,
+                                                 const QList<GamePiece*> &troopsWithMoves,
+                                                 QSet<GeneralPiece*> *usedGenerals,
+                                                 QSet<GamePiece*> *usedTroops);
+
+    // True if the general would end a move to destination with none of our troops there:
+    // no troops of ours already waiting, and none here with moves left that it will lead.
+    bool wouldArriveAlone(GeneralPiece *general, const GeneralAssignment &assignment,
+                          const QString &destination, Player *player) const;
 
     /**
      * @brief Check if any player has a city at a territory
@@ -288,6 +361,8 @@ private:
         const QList<Player*> &allPlayers);
 
     // Scoring weights (can be tuned)
+    AttackStats m_attackStats;
+    QStringList m_attackNotes;
     int m_territoryValueWeight = 10;   // Points per territory value (5 or 10)
     int m_safetyBonus = 50;            // Bonus for SAFE moves
     int m_lowRiskBonus = 30;           // Bonus for LOW risk moves
@@ -303,6 +378,20 @@ private:
     static const int CITY_COST = 30;
     static const int FORTIFICATION_COST = 20;
     static const int GALLEY_COST = 20;
+
+    // Ransom prices, per inflation level. The offer is above the ask, so AI-vs-AI ransoms
+    // go through whenever the owner can pay and is not the bigger empire.
+    // Lowest estimated chance of winning at which the AI will start a fight. Once in a
+    // fight, it retreats only below CombatDialog's 20% threshold.
+    static constexpr double MIN_ATTACK_WIN_PROBABILITY = 0.40;
+
+    // Pieces in the box, shared by all players (PlayerInfoWidget purchase limits).
+    static const int MAX_INFANTRY_SUPPLY = 60;
+    static const int MAX_CAVALRY_SUPPLY = 30;
+    static const int MAX_CATAPULT_SUPPLY = 20;
+
+    static const int RANSOM_OFFER_PER_INFLATION = 50;
+    static const int RANSOM_ASK_PER_INFLATION = 30;
 };
 
 #endif // AIDECISIONMAKER_H

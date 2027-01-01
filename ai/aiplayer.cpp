@@ -278,6 +278,29 @@ void AIPlayer::executeReadingStatePhase()
                                        &reachCalc, s_turnCounter, "turn_start");
     }
 
+    // Buy back captured generals before planning, so they can lead this turn.
+    // Only AI holders are asked: a human holder would need a dialog to accept or refuse.
+    if (m_mapWidget) {
+        const QList<Player*> allPlayers = m_mapWidget->getPlayers();
+        const int inflation = m_mapWidget->getInflationMultiplier();
+        bool ransomed = false;
+        for (const RansomOffer &offer : m_decisionMaker.decideRansomOffers(m_player, allPlayers, inflation)) {
+            if (!offer.holder->isAI()) continue;
+            if (!m_decisionMaker.acceptsRansom(offer.holder, m_player, offer.amount, inflation)) {
+                log(QString("Ransom: Player %1 refused %2 talents for General #%3")
+                    .arg(offer.holder->getId()).arg(offer.amount).arg(offer.general->getNumber()));
+                continue;
+            }
+            AIDecisionMaker::executeRansom(m_player, offer.holder, offer.general, offer.amount);
+            log(QString("Ransom: paid Player %1 %2 talents for General #%3, now back home")
+                .arg(offer.holder->getId()).arg(offer.amount).arg(offer.general->getNumber()));
+            ransomed = true;
+        }
+        if (ransomed && m_infoWidget) {
+            m_infoWidget->updateAllPlayers();
+        }
+    }
+
     // Move to movement phase
     setPhase(Phase::Movement);
     scheduleNextAction([this]() {
@@ -1997,6 +2020,22 @@ QList<int> AIPlayer::decideLegionComposition(GamePiece *leader, const QList<Game
             .arg(leaderName)
             .arg(missionType == "Defend" ? "DEFENDING" : "RETURNING HOME")
             .arg(troopsToSelect.size()));
+        return troopsToSelect;
+    }
+
+    // Attack missions march with exactly the troops the attack stage gave this general:
+    // other generals in the same army were promised the rest.
+    if (hasPlannedAssignment && missionType == "Attack") {
+        for (int troopId : plannedTroopIds) {
+            for (GamePiece *troop : availableTroops) {
+                if (troop->getUniqueId() == troopId && troop->getMovesRemaining() > 0) {
+                    troopsToSelect.append(troopId);
+                    break;
+                }
+            }
+        }
+        log(QString("Legion Building: %1 ATTACKING with %2 of %3 planned troops")
+            .arg(leaderName).arg(troopsToSelect.size()).arg(plannedTroopIds.size()));
         return troopsToSelect;
     }
 
