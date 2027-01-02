@@ -13,12 +13,16 @@ Design (see the board VAE design notes):
   * Probabilistic ("fuzzy") output: for every land territory a distribution over the owner
     (unowned or one of 6 players), over Caesar present (per player), over 0..8 of each
     troop/general type (per player), and over the city state.
+  * --structured replaces those independent outputs with a rule-ordered decoder (see
+    StructuredHead): Caesars, then owners, then the owner's pieces, then the city, each step
+    masked by the ones before it, so a generated board cannot break the game's rules.
 
 Commands:
   python vae/board_vae.py hierarchy [--data board_data]
-  python vae/board_vae.py train  [--data board_data] [--epochs 30] [--out board_data/vae_runs/run1]
+  python vae/board_vae.py train  [--data board_data] [--epochs 30] [--out board_data/vae_runs/run1] [--structured]
   python vae/board_vae.py eval   --checkpoint board_data/vae_runs/run1/best.pt
   python vae/board_vae.py sample --checkpoint ... --n 16 --out samples.bin [--mode argmax|sample]
+  python vae/board_vae.py compare --checkpoints a/best.pt b/best.pt [--n 1000]
 """
 from __future__ import annotations
 
@@ -44,6 +48,7 @@ N_OWNER = N_PLAYERS + 1                # unowned + 6 players
 N_CITY = 3
 IN_FEATURES = 1 + N_OWNER + N_PLAYERS + 2 * N_COUNT_ROWS * N_PLAYERS + N_CITY   # 65
 OUT_FEATURES = N_OWNER + 2 * N_PLAYERS + N_COUNT_ROWS * N_PLAYERS * N_COUNT_CLASSES + N_CITY  # 238
+NEG = -1e9                             # logit of a choice the rules forbid
 
 
 # ---------------------------------------------------------------------------------------------
@@ -154,9 +159,117 @@ class GraphBlock(nn.Module):
         return F.gelu(x + self.proj(h))
 
 
-class BoardVAE(nn.Module):
-    def __init__(self, info: MapInfo, hier, channels=(64, 96, 128, 128), latent=32):
+def choose(logits, mode):
+    """Pick a class from the last dimension: most likely, or sampled."""
+    if mode == "argmax":
+        return logits.argmax(-1)
+    return torch.distributions.Categorical(logits=logits).sample()
+
+
+class StructuredHead(nn.Module):
+    """Rule-ordered output: invalid boards cannot be expressed.
+
+    Decodes in four steps, each conditioned on and masked by the ones before it:
+      1. Caesars: for each player in turn order, one choice among the land territories or
+         "none". Column 0 (the current player) has no "none", and a territory already holding
+         an earlier player's Caesar is masked. -> at most one Caesar per player, the current
+         player always has one.
+      2. Owners: per territory, unowned or a player. Players without a Caesar are masked and
+         a Caesar's territory belongs to its player. -> Caesars stand on their own land, and
+         every player holding land has a Caesar.
+      3. Pieces: counts 0..8 of generals, infantry, cavalry and catapults for the OWNER only;
+         unowned territories are forced to 0. -> no pieces on foreign land.
+      4. City: none / city / fortified, forced to none on unowned land.
+    Training feeds the true earlier steps (teacher forcing); generation picks them in order.
+    The output is still a likelihood over whole boards, so its NLL is comparable with the
+    independent-output model's."""
+
+    def __init__(self, c, num_land, num_nodes):
         super().__init__()
+        self.L, self.N = num_land, num_nodes
+        def mlp(o):
+            return nn.Sequential(nn.Linear(c, c), nn.GELU(), nn.Linear(c, o))
+        self.caesar_cell = mlp(N_PLAYERS)
+        self.caesar_none = mlp(N_PLAYERS)
+        self.caesar_cond = nn.Linear(2 * N_PLAYERS, c)
+        self.caesar_block = GraphBlock(c, c)
+        self.owner_head = mlp(N_OWNER)
+        self.owner_cond = nn.Linear(N_OWNER, c)
+        self.owner_block = GraphBlock(c, c)
+        self.count_head = mlp(N_COUNT_ROWS * N_COUNT_CLASSES)
+        self.city_head = mlp(N_CITY)
+
+    def _pad(self, x):
+        """(B, L, k) land values -> (B, N, k) with zeros on the seas."""
+        return F.pad(x, (0, 0, 0, self.N - self.L))
+
+    def forward(self, h, adj, cpos=None, owner=None, mode="argmax"):
+        """h: (B, N, C) decoder features. With cpos (B, 6) and owner (B, L) given, those true
+        values condition the later steps (training); otherwise every step is picked with
+        `mode`. Returns (logits dict, picks dict)."""
+        B, L = h.shape[0], self.L
+        land = h[:, :L]
+        cell = self.caesar_cell(land).transpose(1, 2)                 # (B, 6, L)
+        none = self.caesar_none(land.mean(1))                          # (B, 6)
+        taken = torch.zeros(B, L + 1, dtype=torch.bool)
+        no_none = F.one_hot(torch.tensor(L), L + 1).bool()
+        c_logits, c_picks = [], []
+        for p in range(N_PLAYERS):
+            lg = torch.cat([cell[:, p], none[:, p:p + 1]], 1).masked_fill(taken, NEG)
+            if p == 0:
+                lg = lg.masked_fill(no_none, NEG)
+            c_logits.append(lg)
+            pick = cpos[:, p] if cpos is not None else choose(lg, mode)
+            c_picks.append(pick)
+            taken = (taken | F.one_hot(pick, L + 1).bool()) & ~no_none
+        c_logits = torch.stack(c_logits, 1)                            # (B, 6, L+1)
+        cp = torch.stack(c_picks, 1)                                   # (B, 6)
+
+        at = F.one_hot(cp, L + 1)[..., :L].transpose(1, 2).float()     # (B, L, 6) whose Caesar is here
+        alive = (cp < L).float()                                       # (B, 6)
+        cond = torch.cat([at, alive[:, None, :].expand(B, L, N_PLAYERS)], -1)
+        h = self.caesar_block(h + self._pad(self.caesar_cond(cond)), adj)
+
+        o_logits = self.owner_head(h[:, :L])                           # (B, L, 7)
+        allowed = torch.cat([torch.ones(B, 1), alive], 1).bool()[:, None, :].expand(B, L, N_OWNER)
+        here = at.bool().any(-1)
+        forced = F.one_hot(at.argmax(-1) + 1, N_OWNER).bool()
+        allowed = torch.where(here[..., None], forced, allowed)
+        o_logits = o_logits.masked_fill(~allowed, NEG)
+        own = owner if owner is not None else choose(o_logits, mode)
+
+        h = self.owner_block(h + self._pad(self.owner_cond(F.one_hot(own, N_OWNER).float())), adj)
+        empty = (own == 0)
+        k_logits = self.count_head(h[:, :L]).view(B, L, N_COUNT_ROWS, N_COUNT_CLASSES)
+        k_logits = k_logits.masked_fill(empty[:, :, None, None] & (torch.arange(N_COUNT_CLASSES) > 0), NEG)
+        city_logits = self.city_head(h[:, :L]).masked_fill(empty[..., None] & (torch.arange(N_CITY) > 0), NEG)
+
+        logits = {"caesar": c_logits, "owner": o_logits, "counts": k_logits, "city": city_logits}
+        picks = {"cpos": cp, "owner": own, "caesar_at": at.long()}
+        if owner is None:
+            picks["counts_own"] = choose(k_logits, mode)
+            picks["city"] = choose(city_logits, mode)
+        return logits, picks
+
+
+def assemble(owner, caesar_at, counts_own, city):
+    """Structured picks -> (matrix (B, L, 6, 6) uint8, city (B, L) uint8)."""
+    B, L = owner.shape
+    matrix = torch.zeros(B, L, 6, N_PLAYERS, dtype=torch.uint8)
+    owned = owner > 0
+    matrix[:, :, 0, :] = (F.one_hot(owner, N_OWNER)[..., 1:]).to(torch.uint8)
+    matrix[:, :, 1, :] = caesar_at.to(torch.uint8)
+    col = (owner - 1).clamp(min=0)[:, :, None, None].expand(B, L, N_COUNT_ROWS, 1)
+    counts = torch.zeros(B, L, N_COUNT_ROWS, N_PLAYERS, dtype=torch.long)
+    counts.scatter_(-1, col, (counts_own * owned[..., None])[..., None])
+    matrix[:, :, 2:6, :] = counts.to(torch.uint8)
+    return matrix, city.to(torch.uint8)
+
+
+class BoardVAE(nn.Module):
+    def __init__(self, info: MapInfo, hier, channels=(64, 96, 128, 128), latent=32, structured=False):
+        super().__init__()
+        self.structured = structured
         assert len(channels) == len(hier)
         self.num_land, self.num_nodes, self.latent = info.num_land, info.num_nodes, latent
         self.sizes = [lvl["n"] for lvl in hier]
@@ -181,7 +294,11 @@ class BoardVAE(nn.Module):
         self.from_z = nn.Sequential(nn.Linear(latent, 256), nn.GELU(), nn.Linear(256, flat))
         self.dec = nn.ModuleList([GraphBlock(channels[k], channels[k]) for k in range(L)])
         self.dec_up = nn.ModuleList([nn.Linear(channels[k + 1], channels[k]) for k in range(L - 1)])
-        self.head = nn.Sequential(nn.Linear(channels[0], channels[0]), nn.GELU(), nn.Linear(channels[0], OUT_FEATURES))
+        if structured:
+            self.shead = StructuredHead(channels[0], self.num_land, self.num_nodes)
+        else:
+            self.head = nn.Sequential(nn.Linear(channels[0], channels[0]), nn.GELU(),
+                                      nn.Linear(channels[0], OUT_FEATURES))
         self.channels = channels
 
     # -- input encoding --------------------------------------------------------------------
@@ -214,19 +331,52 @@ class BoardVAE(nn.Module):
         stats = self.to_stats(h.flatten(1))
         return stats[:, :self.latent], stats[:, self.latent:]
 
-    def decode(self, z):
+    def decode_hidden(self, z):
+        """z -> (B, N, channels[0]) features of the finest level."""
         L = len(self.sizes)
         h = self.from_z(z).view(-1, self.sizes[-1], self.channels[-1]) + self.dec_emb[-1]
         for k in range(L - 1, -1, -1):
             h = self.dec[k](h, getattr(self, f"adj{k}"))
             if k > 0:
                 h = self.dec_up[k - 1](torch.matmul(getattr(self, f"up{k - 1}"), h)) + self.dec_emb[k - 1]
-        return split_logits(self.head(h[:, :self.num_land]))
+        return h
 
-    def forward(self, matrix, city, sample=True):
+    def decode(self, z):
+        """Independent-output model only: z -> logits dict."""
+        return split_logits(self.head(self.decode_hidden(z)[:, :self.num_land]))
+
+    def posterior(self, matrix, city, sample=True):
         mu, logvar = self.encode(matrix, city)
         z = mu + torch.randn_like(mu) * torch.exp(0.5 * logvar) if sample else mu
-        return self.decode(z), mu, logvar
+        return z, mu, logvar
+
+    def loss(self, z, matrix, city):
+        """Reconstruction NLL of the given boards from z: (total, parts)."""
+        tgt = targets(matrix, city)
+        h = self.decode_hidden(z)
+        if not self.structured:
+            return recon_loss(split_logits(self.head(h[:, :self.num_land])), tgt)
+        logits, _ = self.shead(h, self.adj0, cpos=tgt["cpos"], owner=tgt["owner"])
+        return recon_loss(logits, {"caesar": tgt["cpos"], "owner": tgt["owner"],
+                                   "counts": tgt["counts_own"], "city": tgt["city"]})
+
+    def generate(self, z, mode="argmax"):
+        """z -> (matrix (B, L, 6, 6) uint8, city (B, L) uint8, probabilities dict)."""
+        h = self.decode_hidden(z)
+        if self.structured:
+            logits, pick = self.shead(h, self.adj0, mode=mode)
+            probs = {k: F.softmax(v, dim=-1) for k, v in logits.items()}
+            matrix, city = assemble(pick["owner"], pick["caesar_at"], pick["counts_own"], pick["city"])
+            return matrix, city, probs
+        logits = split_logits(self.head(h[:, :self.num_land]))
+        probs = {k: F.softmax(v, dim=-1) for k, v in logits.items()}
+        pick = {k: choose(v, mode) for k, v in logits.items()}
+        B, L = pick["owner"].shape
+        matrix = torch.zeros(B, L, 6, N_PLAYERS, dtype=torch.uint8)
+        matrix[:, :, 0, :] = F.one_hot(pick["owner"], N_OWNER)[..., 1:].to(torch.uint8)
+        matrix[:, :, 1, :] = pick["caesar"].to(torch.uint8)
+        matrix[:, :, 2:6, :] = pick["counts"].to(torch.uint8)
+        return matrix, pick["city"].to(torch.uint8), probs
 
 
 def split_logits(out):
@@ -245,7 +395,14 @@ def targets(matrix, city):
     m = matrix.long()
     flags = m[:, :, 0, :]
     owner = torch.where(flags.any(-1), flags.argmax(-1) + 1, torch.zeros_like(flags[..., 0]))
-    return {"owner": owner, "caesar": m[:, :, 1, :], "counts": m[:, :, 2:6, :], "city": city.long()}
+    B, L = owner.shape
+    caesar = m[:, :, 1, :]
+    cpos = torch.where(caesar.any(1), caesar.argmax(1), torch.full((B, N_PLAYERS), L))   # (B, 6), L = none
+    counts = m[:, :, 2:6, :]
+    col = (owner - 1).clamp(min=0)[:, :, None, None].expand(B, L, N_COUNT_ROWS, 1)
+    counts_own = counts.gather(-1, col).squeeze(-1) * (owner > 0)[..., None]             # (B, L, 4)
+    return {"owner": owner, "caesar": caesar, "counts": counts, "city": city.long(),
+            "cpos": cpos, "counts_own": counts_own}
 
 
 def recon_loss(logits, tgt):
@@ -271,7 +428,8 @@ def kl_divergence(mu, logvar):
 
 @torch.no_grad()
 def evaluate(model, matrix, city, batch=1024):
-    """Reconstruction from the posterior mean, most likely class everywhere."""
+    """Reconstruction from the posterior mean, most likely choice everywhere (for the
+    structured model each step follows its own earlier picks, as in generation)."""
     model.eval()
     sums = {"nll": 0.0, "kl": 0.0}
     hit = {"owner": 0, "city": 0, "caesar_found": 0, "caesar_total": 0,
@@ -279,19 +437,20 @@ def evaluate(model, matrix, city, batch=1024):
            "piece_nz_abs": 0.0, "piece_false_pos": 0, "piece_zero_total": 0, "land": 0}
     for s in range(0, len(city), batch):
         m, c = matrix[s:s + batch], city[s:s + batch]
-        logits, mu, logvar = model(m, c, sample=False)
-        tgt = targets(m, c)
-        nll, _ = recon_loss(logits, tgt)
+        mu, logvar = model.encode(m, c)
+        nll, _ = model.loss(mu, m, c)
+        pm, pc, _ = model.generate(mu, "argmax")
+        tgt, got = targets(m, c), targets(pm, pc)
         n = len(c)
         sums["nll"] += nll.item() * n
         sums["kl"] += kl_divergence(mu, logvar).item() * n
-        hit["owner"] += (logits["owner"].argmax(-1) == tgt["owner"]).sum().item()
-        hit["city"] += (logits["city"].argmax(-1) == tgt["city"]).sum().item()
+        hit["owner"] += (got["owner"] == tgt["owner"]).sum().item()
+        hit["city"] += (got["city"] == tgt["city"]).sum().item()
         hit["land"] += tgt["city"].numel()
         cz = tgt["caesar"] == 1
-        hit["caesar_found"] += ((logits["caesar"].argmax(-1) == 1) & cz).sum().item()
+        hit["caesar_found"] += ((got["caesar"] == 1) & cz).sum().item()
         hit["caesar_total"] += cz.sum().item()
-        pred = logits["counts"].argmax(-1)
+        pred = got["counts"]
         t = tgt["counts"]
         nz = t > 0
         hit["piece_nz_exact"] += ((pred == t) & nz).sum().item()
@@ -332,7 +491,8 @@ def to_tensors(boards):
 
 def build_model(info, cfg):
     hier = build_hierarchy(info, levels=len(cfg["channels"]) - 1)
-    return BoardVAE(info, hier, channels=tuple(cfg["channels"]), latent=cfg["latent"]), hier
+    return BoardVAE(info, hier, channels=tuple(cfg["channels"]), latent=cfg["latent"],
+                    structured=cfg.get("structured", False)), hier
 
 
 def cmd_hierarchy(args):
@@ -345,11 +505,13 @@ def cmd_train(args):
     np.random.seed(args.seed)
     torch.set_num_threads(args.threads or os.cpu_count())
     train, val, info, report = load_dataset(args.data)
-    cfg = {"channels": [int(c) for c in args.channels.split(",")], "latent": args.latent}
+    cfg = {"channels": [int(c) for c in args.channels.split(",")], "latent": args.latent,
+           "structured": args.structured}
     model, hier = build_model(info, cfg)
     params = sum(p.numel() for p in model.parameters())
     print(f"[model] hierarchy {' -> '.join(str(l['n']) for l in hier)} -> z({args.latent}), "
-          f"channels {cfg['channels']}, {params:,} parameters")
+          f"channels {cfg['channels']}, {'structured' if args.structured else 'independent'} outputs, "
+          f"{params:,} parameters")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -370,8 +532,8 @@ def cmd_train(args):
         for step in range(steps_per_epoch):
             idx = perm[step * args.batch:(step + 1) * args.batch]
             m, c = tm[idx], tc[idx]
-            logits, mu, logvar = model(m, c)
-            nll, _ = recon_loss(logits, targets(m, c))
+            z, mu, logvar = model.posterior(m, c)
+            nll, _ = model.loss(z, m, c)
             kl = kl_divergence(mu, logvar)
             loss = nll + beta * kl
             opt.zero_grad(set_to_none=True)
@@ -426,31 +588,117 @@ def cmd_sample(args):
     torch.manual_seed(args.seed)
     model, info, _ = load_checkpoint(args.checkpoint, args.data)
     z = torch.randn(args.n, model.latent) * args.temperature
-    logits = model.decode(z)
-    probs = {k: F.softmax(v, dim=-1) for k, v in logits.items()}
-    if args.mode == "argmax":
-        pick = {k: v.argmax(-1) for k, v in probs.items()}
-    else:
-        pick = {k: torch.distributions.Categorical(probs=v).sample() for k, v in probs.items()}
-
-    B, L = args.n, model.num_land
-    matrix = np.zeros((B, L, 6, N_PLAYERS), dtype=np.uint8)
-    owner = pick["owner"].numpy()
-    for p in range(N_PLAYERS):
-        matrix[:, :, 0, p] = owner == p + 1
-    matrix[:, :, 1, :] = pick["caesar"].numpy()
-    matrix[:, :, 2:6, :] = pick["counts"].numpy()
-    city = pick["city"].numpy().astype(np.uint8)
+    matrix, city, probs = model.generate(z, args.mode)
+    matrix, city = matrix.numpy(), city.numpy()
     out = Path(args.out)
     write_records(out, matrix, city)
     np.savez_compressed(out.with_suffix(".probs.npz"), z=z.numpy(), territories=np.array(info.land),
                         **{k: v.numpy() for k, v in probs.items()})
-    # Rule checks: a city needs an owner; pieces of a player other than the owner mean a fight.
-    city_unowned = int(((city > 0) & (owner == 0)).sum())
-    print(f"[sample] {B} boards ({args.mode}) -> {out}  (probabilities -> {out.with_suffix('.probs.npz')})")
-    print(f"[sample] cities on unowned land: {city_unowned}; "
-          f"Caesars per board: {matrix[:, :, 1].sum((1, 2)).mean():.1f}; "
-          f"owned territories per board: {(owner > 0).sum(1).mean():.1f}")
+    st = board_stats(matrix, city, info)
+    print(f"[sample] {args.n} boards ({args.mode}) -> {out}  (probabilities -> {out.with_suffix('.probs.npz')})")
+    print(f"[sample] valid boards {st['valid boards %']:.1f}%; Caesars per board {st['Caesars per board']:.2f}; "
+          f"owned territories per board {st['owned territories per board']:.1f}")
+
+
+# ---------------------------------------------------------------------------------------------
+# Validity and realism of generated boards
+# ---------------------------------------------------------------------------------------------
+
+RULES = ["one owner per territory", "at most 1 Caesar per player", "Caesar on its own land",
+         "no pieces on foreign land", "every player with land or pieces has a Caesar",
+         "current player has a Caesar", "no city on unowned land"]
+
+
+def board_stats(matrix, city, info):
+    """matrix (B, L, 6, 6), city (B, L) numpy -> dict of validity (rule violations) and realism
+    (summary statistics to compare with real boards)."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    m = matrix.astype(np.int64)
+    flags, caesar, pieces = m[:, :, 0], m[:, :, 1], m[:, :, 2:6].sum(2)      # (B, L, 6)
+    B, L = city.shape
+    owner = np.where(flags.any(-1), flags.argmax(-1) + 1, 0)
+    mine = owner[:, :, None] == np.arange(1, N_PLAYERS + 1)                  # (B, L, 6)
+    has_caesar = caesar.sum(1) > 0                                           # (B, 6)
+    active = mine.any(1) | (pieces.sum(1) > 0) | has_caesar
+    broken = {
+        RULES[0]: (flags.sum(-1) > 1).any(1),
+        RULES[1]: (caesar.sum(1) > 1).any(1),
+        RULES[2]: ((caesar > 0) & ~mine).any((1, 2)),
+        RULES[3]: ((pieces > 0) & ~mine).any((1, 2)),
+        RULES[4]: (active & ~has_caesar).any(1),
+        RULES[5]: ~has_caesar[:, 0],
+        RULES[6]: ((city > 0) & (owner == 0)).any(1),
+    }
+    out = {f"broken: {k} %": 100 * v.mean() for k, v in broken.items()}
+    out["valid boards %"] = 100 * (~np.any(np.stack(list(broken.values())), 0)).mean()
+
+    # Realism: land-only adjacency, then how many separate pieces each player's land is in.
+    land_edges = [(a, b) for a, b in info.edges if a < L and b < L]
+    adj = np.zeros((L, L), bool)
+    for a, b in land_edges:
+        adj[a, b] = adj[b, a] = True
+    groups, n_players = 0, 0
+    for b in range(B):
+        for p in range(N_PLAYERS):
+            idx = np.flatnonzero(mine[b, :, p])
+            if len(idx):
+                groups += connected_components(csr_matrix(adj[np.ix_(idx, idx)]), directed=False)[0]
+                n_players += 1
+    out.update({
+        "players on the board": active.sum(1).mean(),
+        "Caesars per board": caesar.sum((1, 2)).mean(),
+        "owned territories per board": (owner > 0).sum(1).mean(),
+        "cities per board": (city > 0).sum(1).mean(),
+        "fortified cities per board": (city == 2).sum(1).mean(),
+        "pieces per board": m[:, :, 2:6].sum((1, 2, 3)).mean(),
+        "  generals": m[:, :, 2].sum((1, 2)).mean(),
+        "  infantry": m[:, :, 3].sum((1, 2)).mean(),
+        "  cavalry": m[:, :, 4].sum((1, 2)).mean(),
+        "  catapults": m[:, :, 5].sum((1, 2)).mean(),
+        "separate land groups per player": groups / max(1, n_players),
+    })
+    return out
+
+
+def novelty(matrix, city, train):
+    """Share of boards copied exactly from training, and the mean number of territories whose
+    owner differs from the closest training board's."""
+    keys = set(map(bytes, np.concatenate([train.matrix.reshape(len(train.city), -1), train.city], 1)))
+    mine = np.concatenate([matrix.reshape(len(city), -1), city], 1)
+    copies = np.mean([bytes(r) in keys for r in mine])
+    def owners(mat):
+        f = mat[:, :, 0]
+        return np.where(f.any(-1), f.argmax(-1) + 1, 0).astype(np.uint8)
+    tr, me = owners(train.matrix), owners(matrix)
+    best = np.full(len(me), 10 ** 9)
+    for s in range(0, len(tr), 4000):
+        d = (me[:, None, :] != tr[None, s:s + 4000, :]).sum(-1)
+        best = np.minimum(best, d.min(1))
+    return {"copies of a training board %": 100 * copies,
+            "owners differing from nearest training board": best.mean()}
+
+
+@torch.no_grad()
+def cmd_compare(args):
+    train, val, info, _ = load_dataset(args.data, verbose=False)
+    rng = np.random.default_rng(args.seed)
+    idx = rng.choice(len(val.city), args.n, replace=False)
+    cols = {"real (val)": {**board_stats(val.matrix[idx], val.city[idx], info),
+                           **novelty(val.matrix[idx], val.city[idx], train)}}
+    for path in args.checkpoints:
+        model, _, ck = load_checkpoint(path, args.data)
+        torch.manual_seed(args.seed)
+        mat, cit, _ = model.generate(torch.randn(args.n, model.latent), args.mode)
+        mat, cit = mat.numpy(), cit.numpy()
+        name = Path(path).parent.name
+        cols[name] = {**board_stats(mat, cit, info), **novelty(mat, cit, train)}
+    keys = list(cols["real (val)"])
+    width = max(len(k) for k in keys) + 2
+    print(f"[compare] {args.n} boards each, {args.mode} from the prior (seed {args.seed})")
+    print(" " * width + "".join(f"{n[:20]:>22s}" for n in cols))
+    for k in keys:
+        print(f"{k:{width}s}" + "".join(f"{cols[n][k]:>22.2f}" for n in cols))
 
 
 def main():
@@ -471,6 +719,8 @@ def main():
     t.add_argument("--channels", default="64,96,128,128", help="per level, finest first; levels = count - 1")
     t.add_argument("--beta", type=float, default=1.0, help="KL weight")
     t.add_argument("--beta-warmup", type=int, default=5, help="epochs to ramp beta from 0")
+    t.add_argument("--structured", action="store_true",
+                   help="rule-ordered decoder (Caesars -> owners -> owner's pieces -> city)")
     t.add_argument("--threads", type=int, default=0)
     t.add_argument("--seed", type=int, default=1)
 
@@ -487,8 +737,16 @@ def main():
     s.add_argument("--temperature", type=float, default=1.0)
     s.add_argument("--seed", type=int, default=1)
 
+    c = sub.add_parser("compare", help="validity and realism of generated boards vs real ones")
+    c.add_argument("--checkpoints", nargs="+", required=True)
+    c.add_argument("--data", default="board_data")
+    c.add_argument("--n", type=int, default=1000)
+    c.add_argument("--mode", choices=["argmax", "sample"], default="argmax")
+    c.add_argument("--seed", type=int, default=0)
+
     args = ap.parse_args()
-    {"hierarchy": cmd_hierarchy, "train": cmd_train, "eval": cmd_eval, "sample": cmd_sample}[args.cmd](args)
+    {"hierarchy": cmd_hierarchy, "train": cmd_train, "eval": cmd_eval, "sample": cmd_sample,
+     "compare": cmd_compare}[args.cmd](args)
 
 
 if __name__ == "__main__":
