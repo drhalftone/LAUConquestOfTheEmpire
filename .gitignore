@@ -91,3 +91,7 @@ nul
 
 # Claude Code
 .claude/
+
+# Board VAE training data (headless generator output)
+board_data/
+__pycache__/
